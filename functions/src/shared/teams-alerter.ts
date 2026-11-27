@@ -151,9 +151,9 @@ export async function notify(opts: AlertOptions): Promise<void> {
   }
 
   const runtime = resolveRuntimeContext();
-  const alertInDev = process.env.TEAMS_ALERT_IN_DEV === 'true' || appConfig.teamsAlertInDev;
+  const disableDevAlerts = process.env.TEAMS_ALERT_IN_DEV === 'false';
 
-  if (!runtime.isProduction && !alertInDev) {
+  if (!runtime.isProduction && disableDevAlerts) {
     logger.debug(`[alerter] Skipping alert in non-production environment (${runtime.projectId})`);
     return;
   }
