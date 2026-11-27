@@ -162,6 +162,9 @@ class FirestoreConfigService {
    * If expired or not yet loaded, automatically refreshes from Firestore.
    */
   async ensureFreshConfig(): Promise<FirestoreConfigMap> {
+    if (this.loaded && this.unsubscribeRealtime) {
+      return this.configCache as FirestoreConfigMap;
+    }
     const isExpired = Date.now() - this.lastFetchTime > this.CACHE_TTL_MS;
     if (!this.loaded || isExpired) {
       return this.loadConfigFromFirestore(true);

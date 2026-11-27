@@ -212,12 +212,13 @@ export const resolveUsageCounters = async (
   // 1. Calculate actual interviews for current period if key is stale or missing
   if (!hasCurrentInterviewKey) {
     try {
-      const snap = await db
+      const countSnap = await db
         .collection(COLLECTIONS.INTERVIEWS)
         .where("userId", "==", uid)
         .where("createdAt", ">=", period.startTimestamp)
+        .count()
         .get();
-      interviewsCount = snap.size;
+      interviewsCount = countSnap.data().count;
     } catch (err) {
       logger.warn("[feature-access] Error querying monthly interviews for self-healing", {
         uid,
@@ -245,12 +246,13 @@ export const resolveUsageCounters = async (
         }
       }
 
-      const resumesSnap = await usersCol()
+      const resumesCountSnap = await usersCol()
         .doc(uid)
         .collection("resumes")
         .where("uploadedAt", ">=", period.startTimestamp)
+        .count()
         .get();
-      count += resumesSnap.size;
+      count += resumesCountSnap.data().count;
 
       resumeCount = count;
     } catch (err) {

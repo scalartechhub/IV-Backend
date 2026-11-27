@@ -560,7 +560,17 @@ export async function computeCareerProgressForAllUsers(): Promise<void> {
   const db = ensureAdmin();
   const usersSnap = await db
     .collection('users')
-    .select('profile', 'onboarding', 'targetRole', 'skillSignals')
+    .select(
+      'profile',
+      'onboarding',
+      'targetRole',
+      'skillSignals',
+      'stats',
+      'totalInterviews',
+      'readiness',
+      'readinessScore',
+      'readinessDeltaThisWeek',
+    )
     .get();
 
   const allUsers: CareerUser[] = [];
@@ -584,16 +594,16 @@ export async function computeCareerProgressForAllUsers(): Promise<void> {
     const peers = key === 'general' ? allUsers : group;
     const { peerAvg, cohortSize } = await computePeerAveragesFromUsers(db, peers);
 
-    for (const peer of group) {
-      const userSnap = await userRef(db, peer.uid).get();
-      if (!userSnap.exists) continue;
-      const user = { uid: peer.uid, ...userSnap.data() } as CareerUser;
-      const { you, readiness } = await loadCurrentPerformance(db, peer.uid, user);
+    for (const user of group) {
       const interviews = resolveInterviewCount(user);
-      const interviewStats = await loadInterviewMilestoneStats(db, peer.uid);
+      // Skip Firestore subcollection queries for users with zero completed interviews.
+      if (interviews === 0) continue;
+
+      const { you, readiness } = await loadCurrentPerformance(db, user.uid, user);
+      const interviewStats = await loadInterviewMilestoneStats(db, user.uid);
       const companies = resolveCompanies(user);
       const comparison = peerComparisonPercent(you, peerAvg);
-      const deltaWeek = user.readiness?.deltaWeek ?? 0;
+      const deltaWeek = user.readiness?.deltaWeek ?? user.readinessDeltaThisWeek ?? 0;
 
       const scores: CareerProgressDoc['peerBenchmark']['scores'] = {};
       for (const skill of SKILL_KEYS) {
@@ -618,8 +628,8 @@ export async function computeCareerProgressForAllUsers(): Promise<void> {
         lastComputedAt: FieldValue.serverTimestamp() as never,
       };
 
-      await careerProgressRef(db, peer.uid).set(omitUndefinedDeep(progress), { merge: true });
-      await db.collection('users').doc(peer.uid).set(
+      await careerProgressRef(db, user.uid).set(omitUndefinedDeep(progress), { merge: true });
+      await db.collection('users').doc(user.uid).set(
         {
           peerComparisonPercent: comparison,
           peerRole: roleKey(role) === 'general' ? 'peers' : `${role} peers`,

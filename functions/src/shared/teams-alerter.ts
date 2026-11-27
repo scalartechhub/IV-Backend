@@ -12,8 +12,13 @@
  * https://discord.com/developers/docs/resources/webhook#execute-webhook
  */
 
+import { getApps } from 'firebase-admin/app';
 import { logger } from './logger';
+import { appConfig } from '../config/app.config';
 import { firestoreConfigService } from '../config/firestore-config.service';
+
+const PROD_PROJECT_ID = 'interview-prod-dd24f';
+const DEV_PROJECT_ID = 'interview-89e09';
 
 function getDiscordWebhookUrl(): string | undefined {
   return (
@@ -22,11 +27,35 @@ function getDiscordWebhookUrl(): string | undefined {
   )?.trim();
 }
 
-const TEAMS_ALERT_IN_DEV = process.env.TEAMS_ALERT_IN_DEV === 'true';
-const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+function resolveRuntimeContext(): { isProduction: boolean; projectId: string; consoleUrl: string } {
+  const activeProjectId = (
+    getApps()[0]?.options?.projectId ||
+    firestoreConfigService.getFirebaseConfig()?.projectId ||
+    process.env.FB_PROJECT_ID ||
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.GCLOUD_PROJECT ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    ''
+  ).trim();
+
+  let isProduction: boolean;
+  if (activeProjectId === DEV_PROJECT_ID || activeProjectId.toLowerCase().includes('dev')) {
+    isProduction = false;
+  } else if (activeProjectId === PROD_PROJECT_ID) {
+    isProduction = true;
+  } else {
+    isProduction = appConfig.isProduction;
+  }
+
+  const projectId = activeProjectId || (isProduction ? PROD_PROJECT_ID : DEV_PROJECT_ID);
+  return {
+    isProduction,
+    projectId,
+    consoleUrl: `https://console.firebase.google.com/project/${projectId}/functions/logs`,
+  };
+}
+
 const MAX_STACK_LENGTH = 1000;
-const FIREBASE_CONSOLE_URL =
-  'https://console.firebase.google.com/project/interview-prod-dd24f/functions/logs';
 
 /** Discord embed color: red for errors */
 const COLOR_ERROR = 0xe74c3c;
@@ -47,11 +76,14 @@ interface AlertOptions {
 /**
  * Builds a Discord webhook payload with a rich embed card.
  */
-function buildPayload(opts: AlertOptions): Record<string, unknown> {
+function buildPayload(
+  opts: AlertOptions,
+  runtime: { isProduction: boolean; projectId: string; consoleUrl: string },
+): Record<string, unknown> {
   const err = opts.error instanceof Error ? opts.error : null;
   const message = err?.message ?? String(opts.error);
   const stack = err?.stack ? truncate(err.stack, MAX_STACK_LENGTH) : 'No stack trace available';
-  const env = IS_PRODUCTION ? '🔴 Production' : '🟡 Development';
+  const env = runtime.isProduction ? '🔴 Production' : '🟡 Development';
   const timestamp = new Date().toISOString();
 
   const extraFields = opts.extras
@@ -98,9 +130,9 @@ function buildPayload(opts: AlertOptions): Record<string, unknown> {
           },
         ],
         footer: {
-          text: 'IV-Backend • Firebase Functions',
+          text: `IV-Backend • ${runtime.projectId}`,
         },
-        url: FIREBASE_CONSOLE_URL,
+        url: runtime.consoleUrl,
       },
     ],
   };
@@ -118,13 +150,16 @@ export async function notify(opts: AlertOptions): Promise<void> {
     return;
   }
 
-  if (!IS_PRODUCTION && !TEAMS_ALERT_IN_DEV) {
-    logger.debug('[alerter] Skipping alert in non-production environment');
+  const runtime = resolveRuntimeContext();
+  const alertInDev = process.env.TEAMS_ALERT_IN_DEV === 'true' || appConfig.teamsAlertInDev;
+
+  if (!runtime.isProduction && !alertInDev) {
+    logger.debug(`[alerter] Skipping alert in non-production environment (${runtime.projectId})`);
     return;
   }
 
   try {
-    const payload = buildPayload(opts);
+    const payload = buildPayload(opts, runtime);
     const response = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
