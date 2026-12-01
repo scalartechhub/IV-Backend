@@ -1142,6 +1142,76 @@ export async function listInterviews(
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
+/** Resolve JD / InterviewLink metadata and creator UID for invite attribution. */
+async function resolveLinkMetadataAndCreator(
+  db: FirebaseFirestore.Firestore,
+  interviewLinkId?: string,
+  jdId?: string,
+): Promise<{
+  jobTitle: string;
+  companyName: string;
+  interviewLinkName: string;
+  creatorUid: string | null;
+}> {
+  let jobTitle = 'AI Assessment';
+  let companyName = 'InterviewUp';
+  let interviewLinkName = 'Candidate Assessment';
+  let creatorUid: string | null = null;
+
+  try {
+    if (interviewLinkId) {
+      const linkSnap = await db.collection('InterviewLinks').doc(interviewLinkId).get();
+      if (linkSnap.exists) {
+        const lData = linkSnap.data()!;
+        interviewLinkName = lData.name || interviewLinkName;
+        jobTitle = lData.name || jobTitle;
+        if (typeof lData.createdBy === 'string' && lData.createdBy.trim()) {
+          creatorUid = lData.createdBy.trim();
+        }
+      }
+    }
+    if (jdId) {
+      const jdSnap = await db.collection('jobDescription').doc(jdId).get();
+      if (jdSnap.exists) {
+        const jData = jdSnap.data()!;
+        jobTitle = jData.title || jobTitle;
+        companyName = jData.companyName || companyName;
+        if (!creatorUid && typeof jData.createdBy === 'string' && jData.createdBy.trim()) {
+          creatorUid = jData.createdBy.trim();
+        }
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+
+  return { jobTitle, companyName, interviewLinkName, creatorUid };
+}
+
+/** Attribute users/{uid}.invitedBy if not already set. */
+async function attributeUserInvitedBy(
+  db: FirebaseFirestore.Firestore,
+  uid: string,
+  inviterUid?: string | null,
+  invitedVia?: string | null,
+): Promise<void> {
+  const cleanInviter = (inviterUid || '').trim();
+  if (!uid || !cleanInviter || cleanInviter === 'direct_link' || cleanInviter === 'admin') return;
+  try {
+    const uRef = userRef(db, uid);
+    const uSnap = await uRef.get();
+    if (!uSnap.exists) return;
+    const data = uSnap.data() as Record<string, unknown> | undefined;
+    if (data?.invitedBy) return;
+    await uRef.update({
+      invitedBy: cleanInviter,
+      ...(invitedVia ? { invitedVia } : {}),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
 /** Sync candidateInvites collection when an interview starts. */
 async function syncCandidateInvitesOnInterviewStart(
   db: FirebaseFirestore.Firestore,
@@ -1185,6 +1255,7 @@ async function syncCandidateInvitesOnInterviewStart(
             ? { name: candidateName }
             : {}),
         });
+        await attributeUserInvitedBy(db, uid, directDoc.data()?.sentBy, interviewLinkId || jdId);
         return;
       }
       const tokenDoc = await db.collection('interviewInvites').doc(inviteId).get();
@@ -1195,6 +1266,7 @@ async function syncCandidateInvitesOnInterviewStart(
           startedAt: FieldValue.serverTimestamp(),
           interviewId,
         });
+        await attributeUserInvitedBy(db, uid, tokenDoc.data()?.createdBy, interviewLinkId || jdId);
         return;
       }
     }
@@ -1243,33 +1315,16 @@ async function syncCandidateInvitesOnInterviewStart(
           ? { name: candidateName }
           : {}),
       });
+      await attributeUserInvitedBy(db, uid, targetDoc.data()?.sentBy, interviewLinkId || jdId);
     } else if (interviewLinkId || jdId) {
       // Auto-create candidateInvites entry for direct copied link attempts
       const targetId = interviewLinkId || jdId!;
-      let jobTitle = 'AI Assessment';
-      let companyName = 'InterviewUp';
-      let interviewLinkName = 'Candidate Assessment';
-
-      try {
-        if (interviewLinkId) {
-          const linkSnap = await db.collection('InterviewLinks').doc(interviewLinkId).get();
-          if (linkSnap.exists) {
-            const lData = linkSnap.data()!;
-            interviewLinkName = lData.name || interviewLinkName;
-            jobTitle = lData.name || jobTitle;
-          }
-        }
-        if (jdId) {
-          const jdSnap = await db.collection('jobDescription').doc(jdId).get();
-          if (jdSnap.exists) {
-            const jData = jdSnap.data()!;
-            jobTitle = jData.title || jobTitle;
-            companyName = jData.companyName || companyName;
-          }
-        }
-      } catch {
-        // non-fatal
-      }
+      const { jobTitle, companyName, interviewLinkName, creatorUid } =
+        await resolveLinkMetadataAndCreator(db, interviewLinkId, jdId);
+      const userSnap = await userRef(db, uid).get();
+      const userData = userSnap.data() as Record<string, unknown> | undefined;
+      const userInvitedBy = typeof userData?.invitedBy === 'string' ? userData.invitedBy.trim() : '';
+      const resolvedSentBy = userInvitedBy || creatorUid;
 
       const newInviteRef = db.collection('candidateInvites').doc();
       await newInviteRef.set({
@@ -1280,7 +1335,7 @@ async function syncCandidateInvitesOnInterviewStart(
         inviteUrl: `https://www.app.interviewup.ai/jd-view/${targetId}`,
         status: 'STARTED',
         sentAt: FieldValue.serverTimestamp(),
-        sentBy: 'direct_link',
+        sentBy: resolvedSentBy || 'direct_link',
         startedAt: FieldValue.serverTimestamp(),
         interviewSessionId: interviewId,
         interviewId,
@@ -1288,6 +1343,7 @@ async function syncCandidateInvitesOnInterviewStart(
         companyName,
         interviewLinkName,
       });
+      await attributeUserInvitedBy(db, uid, resolvedSentBy, targetId);
     }
   } catch (err) {
     console.warn('[syncCandidateInvitesOnInterviewStart] Failed to sync candidate invites:', err);
@@ -1438,33 +1494,22 @@ async function syncCandidateInvitesOnInterviewComplete(
 
     if (count > 0) {
       await batch.commit();
+      for (const snap of snapshots) {
+        const firstValid = snap.docs.find(d => seenIds.has(d.id) && d.data()?.sentBy);
+        if (firstValid) {
+          await attributeUserInvitedBy(db, uid, firstValid.data().sentBy, resolvedLinkId || resolvedJdId);
+          break;
+        }
+      }
     } else if (count === 0 && (resolvedLinkId || resolvedJdId)) {
       // Direct copied link attempt: create completed candidateInvites record
       const targetId = resolvedLinkId || resolvedJdId!;
-      let jobTitle = 'AI Assessment';
-      let companyName = 'InterviewUp';
-      let interviewLinkName = 'Candidate Assessment';
-
-      try {
-        if (resolvedLinkId) {
-          const linkSnap = await db.collection('InterviewLinks').doc(resolvedLinkId).get();
-          if (linkSnap.exists) {
-            const lData = linkSnap.data()!;
-            interviewLinkName = lData.name || interviewLinkName;
-            jobTitle = lData.name || jobTitle;
-          }
-        }
-        if (resolvedJdId) {
-          const jdSnap = await db.collection('jobDescription').doc(resolvedJdId).get();
-          if (jdSnap.exists) {
-            const jData = jdSnap.data()!;
-            jobTitle = jData.title || jobTitle;
-            companyName = jData.companyName || companyName;
-          }
-        }
-      } catch {
-        // non-fatal
-      }
+      const { jobTitle, companyName, interviewLinkName, creatorUid } =
+        await resolveLinkMetadataAndCreator(db, resolvedLinkId, resolvedJdId);
+      const userSnap = await userRef(db, uid).get();
+      const userData = userSnap.data() as Record<string, unknown> | undefined;
+      const userInvitedBy = typeof userData?.invitedBy === 'string' ? userData.invitedBy.trim() : '';
+      const resolvedSentBy = userInvitedBy || creatorUid;
 
       const newInviteRef = db.collection('candidateInvites').doc();
       await newInviteRef.set({
@@ -1476,7 +1521,7 @@ async function syncCandidateInvitesOnInterviewComplete(
         status: 'COMPLETED',
         score,
         sentAt: FieldValue.serverTimestamp(),
-        sentBy: 'direct_link',
+        sentBy: resolvedSentBy || 'direct_link',
         startedAt: FieldValue.serverTimestamp(),
         completedAt: FieldValue.serverTimestamp(),
         interviewSessionId: interviewId,
@@ -1485,6 +1530,7 @@ async function syncCandidateInvitesOnInterviewComplete(
         companyName,
         interviewLinkName,
       });
+      await attributeUserInvitedBy(db, uid, resolvedSentBy, targetId);
     }
   } catch (err) {
     console.warn('[syncCandidateInvitesOnInterviewComplete] Failed to sync candidate invites:', err);

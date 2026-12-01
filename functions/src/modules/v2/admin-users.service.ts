@@ -128,12 +128,23 @@ async function attachResumeSummaries(users: UserRow[]): Promise<UserRow[]> {
   });
 }
 
-async function getInvitedCandidateEmails(adminUid: string): Promise<Set<string>> {
-  const [candInvites, interviewInvites] = await Promise.all([
+interface InvitedCandidateScope {
+  emails: Set<string>;
+  uids: Set<string>;
+}
+
+async function getInvitedCandidateScope(adminUid: string): Promise<InvitedCandidateScope> {
+  const [candInvites, interviewInvites, createdLinks, createdJds, attributedUsers] = await Promise.all([
     db.collection('candidateInvites').where('sentBy', '==', adminUid).get(),
     db.collection('interviewInvites').where('createdBy', '==', adminUid).get(),
+    db.collection('InterviewLinks').where('createdBy', '==', adminUid).select('jdId').limit(500).get(),
+    db.collection('jobDescription').where('createdBy', '==', adminUid).select().limit(500).get(),
+    db.collection('users').where('invitedBy', '==', adminUid).select('email').limit(500).get(),
   ]);
+
   const emails = new Set<string>();
+  const uids = new Set<string>();
+
   for (const doc of candInvites.docs) {
     const email = String(doc.data()['email'] || '').trim().toLowerCase();
     if (email) emails.add(email);
@@ -142,23 +153,75 @@ async function getInvitedCandidateEmails(adminUid: string): Promise<Set<string>>
     const email = String(doc.data()['candidateEmail'] || '').trim().toLowerCase();
     if (email) emails.add(email);
   }
-  return emails;
+  for (const doc of attributedUsers.docs) {
+    uids.add(doc.id);
+    const email = String(doc.data()['email'] || '').trim().toLowerCase();
+    if (email) emails.add(email);
+  }
+
+  const linkIds = createdLinks.docs.map(d => d.id);
+  const jdIds = new Set<string>(createdJds.docs.map(d => d.id));
+  for (const doc of createdLinks.docs) {
+    const jdId = String(doc.data()['jdId'] || '').trim();
+    if (jdId) jdIds.add(jdId);
+  }
+
+  const ivQueries: Array<Promise<FirebaseFirestore.QuerySnapshot>> = [];
+  for (const chunk of chunks(linkIds, 10)) {
+    ivQueries.push(db.collection('interviews').where('interviewLinkId', 'in', chunk).select('userId', 'candidateEmail', 'email').get());
+    ivQueries.push(db.collection('interviews').where('config.interviewLinkId', 'in', chunk).select('userId', 'candidateEmail', 'email').get());
+  }
+  for (const chunk of chunks(Array.from(jdIds), 10)) {
+    ivQueries.push(db.collection('interviews').where('jdId', 'in', chunk).select('userId', 'candidateEmail', 'email').get());
+    ivQueries.push(db.collection('interviews').where('config.jdId', 'in', chunk).select('userId', 'candidateEmail', 'email').get());
+  }
+
+  if (ivQueries.length > 0) {
+    const ivSnaps = await Promise.all(ivQueries);
+    for (const snap of ivSnaps) {
+      for (const doc of snap.docs) {
+        const data = doc.data();
+        const userId = String(data['userId'] || '').trim();
+        if (userId) uids.add(userId);
+        const email = String(data['candidateEmail'] || data['email'] || '').trim().toLowerCase();
+        if (email) emails.add(email);
+      }
+    }
+  }
+
+  return { emails, uids };
 }
 
 async function listScopedInvitedUsers(
   adminUid: string,
   input: AdminUserListInput,
 ): Promise<AdminUserListResult> {
-  const invitedEmails = await getInvitedCandidateEmails(adminUid);
-  if (invitedEmails.size === 0) {
+  const { emails, uids } = await getInvitedCandidateScope(adminUid);
+  if (emails.size === 0 && uids.size === 0) {
     return { users: [], nextCursor: null, total: 0 };
   }
 
+  const seenUids = new Set<string>();
   const matches: UserRow[] = [];
-  for (const emailChunk of chunks(Array.from(invitedEmails), 10)) {
+
+  for (const uidChunk of chunks(Array.from(uids), 10)) {
+    const refs = uidChunk.map(uid => db.collection('users').doc(uid));
+    const snaps = await db.getAll(...refs);
+    for (const doc of snaps) {
+      if (doc.exists && !seenUids.has(doc.id)) {
+        seenUids.add(doc.id);
+        matches.push(toUser(doc));
+      }
+    }
+  }
+
+  for (const emailChunk of chunks(Array.from(emails), 10)) {
     const snap = await db.collection('users').where('email', 'in', emailChunk).get();
     for (const doc of snap.docs) {
-      matches.push(toUser(doc));
+      if (!seenUids.has(doc.id)) {
+        seenUids.add(doc.id);
+        matches.push(toUser(doc));
+      }
     }
   }
 
@@ -199,12 +262,12 @@ export async function getAdminUserResume(
   if (!uid) throw new AppError(400, 'User id is required');
 
   if (actor.role !== 'super_admin') {
-    const [userSnap, invitedEmails] = await Promise.all([
+    const [userSnap, scope] = await Promise.all([
       db.collection('users').doc(uid).get(),
-      getInvitedCandidateEmails(actor.uid),
+      getInvitedCandidateScope(actor.uid),
     ]);
     const email = String(userSnap.data()?.['email'] || '').trim().toLowerCase();
-    if (!email || !invitedEmails.has(email)) {
+    if (!scope.uids.has(uid) && (!email || !scope.emails.has(email))) {
       throw new AppError(403, 'You can only access resumes for candidates you invited.');
     }
   }
