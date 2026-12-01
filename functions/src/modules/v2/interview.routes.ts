@@ -92,21 +92,6 @@ const completeBodySchema = z.object({
 
 const idParamSchema = z.object({ id: z.string().min(1) });
 
-const listQuerySchema = z.object({
-  status: z
-    .enum([
-      'created',
-      'device_check',
-      'in_progress',
-      'completed',
-      'abandoned',
-      'expired',
-    ])
-    .optional(),
-  mode: interviewModeSchema.optional(),
-  limit: z.coerce.number().int().positive().max(50).optional(),
-});
-
 const statusBodySchema = z.object({
   status: z.enum(['created', 'device_check', 'in_progress', 'abandoned', 'expired']),
 });
@@ -215,16 +200,6 @@ router.patch(
       req.body,
     );
     sendSuccess(res, result, 'Interview environment updated');
-  }),
-);
-
-router.get(
-  '/',
-  validate(listQuerySchema, 'query'),
-  asyncHandler(async (req, res) => {
-    const q = req.query as unknown as z.infer<typeof listQuerySchema>;
-    const result = await interviewService.listInterviews(req.user!.uid, q);
-    sendSuccess(res, result, 'Interviews fetched');
   }),
 );
 

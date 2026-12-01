@@ -8,20 +8,29 @@
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { ensureAdmin } from '../utils/callable-auth';
 import { getCurrentSubscription } from '../modules/subscription/razorpay-subscription.service';
+import { runAutoCompleteStaleInterviews } from './auto-complete-stale-interviews';
 import { withTeamsAlert } from '../shared/with-teams-alert';
 import { logger } from '../shared/logger';
 
 export const checkExpiredSubscriptions = onSchedule(
   {
-    schedule: 'every 6 hours',
+    schedule: 'every 10 minutes',
     timeZone: 'UTC',
     region: 'us-central1',
-    memory: '512MiB',
+    memory: '1GiB',
     timeoutSeconds: 300,
   },
   withTeamsAlert('checkExpiredSubscriptions', async () => {
+    await runAutoCompleteStaleInterviews();
+
+    const now = new Date();
+    // Run the Razorpay subscription expiration sweep once every 6 hours.
+    if (now.getUTCHours() % 6 !== 0 || now.getUTCMinutes() >= 10) {
+      return;
+    }
+
     const db = ensureAdmin();
-    const nowMs = Date.now();
+    const nowMs = now.getTime();
 
     // Query users with a Razorpay provider
     const snap = await db

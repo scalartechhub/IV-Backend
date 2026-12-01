@@ -2,7 +2,6 @@ import "./load-env";
 import type { Application } from "express";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { onRequest } from "firebase-functions/v2/https";
-import app from "./app";
 import { bootstrapApplication } from "./bootstrap";
 
 // ============================================================================
@@ -12,6 +11,7 @@ export { onUserDeleted } from "./triggers/on-user-deleted";
 export { checkExpiredSubscriptions } from "./scheduled/check-expired-subscriptions";
 export { computeCareerProgress } from "./scheduled/compute-career-progress";
 export { resetWeeklyDeltas } from "./scheduled/reset-weekly-deltas";
+export { ogPreview } from "./og-preview";
 
 // ============================================================================
 // DUMMY / UNUSED FUNCTIONS (COMMENTED OUT — NOT IN ACTIVE USE)
@@ -45,6 +45,7 @@ async function getApp(): Promise<Application> {
   if (expressApp) return expressApp;
 
   await bootstrapApplication();
+  const { default: app } = await import("./app");
   expressApp = app;
   return expressApp;
 }

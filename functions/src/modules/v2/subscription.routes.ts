@@ -85,23 +85,6 @@ router.get(
   })
 );
 
-// Alias endpoint for REST standard
-router.get(
-  "/payment/country",
-  asyncHandler(async (req: Request, res) => {
-    const geo = detectPaymentCurrency(req);
-    sendSuccess(
-      res,
-      {
-        country: geo.country,
-        currency: geo.currency,
-        clientIp: geo.clientIp,
-      },
-      "Payment country detected"
-    );
-  })
-);
-
 router.get(
   "/plans",
   asyncHandler(async (req: Request, res) => {

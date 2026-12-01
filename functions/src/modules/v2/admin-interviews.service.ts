@@ -1,6 +1,6 @@
 import { db } from '../../config/firebase';
-import { AppError } from '../../shared/utils';
 import { DocumentSnapshot, Query } from 'firebase-admin/firestore';
+import { resolveAdminActor } from './admin-accounts.service';
 
 export type InterviewOriginFilter = 'ALL' | 'invited' | 'interview_link' | 'onboarded';
 
@@ -52,7 +52,10 @@ const SCAN_MAX_BATCHES = 8;
 export async function listAdminInterviews(
   input: AdminInterviewListInput,
 ): Promise<AdminInterviewListResult> {
-  await assertSuperAdmin(input.actorUid);
+  const actor = await resolveAdminActor(input.actorUid);
+  const scope = actor.role !== 'super_admin'
+    ? await loadAdminInterviewScope(actor.uid, actor.role === 'company' ? actor.companyId : null)
+    : null;
 
   const pageSize = clampPageSize(input.pageSize);
   const direction = (input.sort || 'recent') === 'oldest' ? 'asc' : 'desc';
@@ -63,8 +66,8 @@ export async function listAdminInterviews(
 
   const cursor = input.cursor?.trim() || null;
 
-  // Search cannot be pushed to Firestore indexes — short scan with projected fields.
-  if (search) {
+  // Search or admin-scoped listing uses projected scan so only owned records are returned.
+  if (search || scope) {
     return scanForSearch({
       pageSize,
       direction,
@@ -74,6 +77,7 @@ export async function listAdminInterviews(
       userId,
       cursor,
       pushOriginToQuery: true,
+      scope,
     });
   }
 
@@ -173,33 +177,53 @@ async function scanForSearch(args: {
   userId: string;
   cursor: string | null;
   pushOriginToQuery: boolean;
+  scope?: AdminInterviewScope | null;
 }): Promise<AdminInterviewListResult> {
-  const { pageSize, direction, search, statusFilter, originFilter, userId, pushOriginToQuery } = args;
+  const { pageSize, direction, search, statusFilter, originFilter, userId, pushOriginToQuery, scope } = args;
   const matches: InterviewRow[] = [];
   let scanCursor = args.cursor;
   let nextCursor: string | null = null;
+  let pushFilters = true;
 
   for (let batch = 0; batch < SCAN_MAX_BATCHES && matches.length < pageSize; batch += 1) {
-    let q: Query = db.collection('interviews');
-    if (userId) q = q.where('userId', '==', userId);
-    if (statusFilter !== 'ALL') q = q.where('status', '==', statusFilter);
-    if (pushOriginToQuery && originFilter !== 'ALL') {
-      q = q.where('interviewOrigin', '==', originFilter);
-    }
+    const buildQuery = (withWhere: boolean): Query => {
+      let q: Query = db.collection('interviews');
+      if (withWhere) {
+        if (userId) q = q.where('userId', '==', userId);
+        if (statusFilter !== 'ALL') q = q.where('status', '==', statusFilter);
+        if (pushOriginToQuery && originFilter !== 'ALL') {
+          q = q.where('interviewOrigin', '==', originFilter);
+        }
+      }
+      q = q.orderBy('createdAt', direction).select(...LIST_SELECT).limit(SCAN_BATCH);
+      return q;
+    };
 
-    q = q.orderBy('createdAt', direction).select(...LIST_SELECT).limit(SCAN_BATCH);
-
+    let q = buildQuery(pushFilters);
+    let cursorDoc: DocumentSnapshot | null = null;
     if (scanCursor) {
-      const cursorSnap = await db.collection('interviews').doc(scanCursor).get();
-      if (!cursorSnap.exists) break;
-      q = q.startAfter(cursorSnap);
+      cursorDoc = await db.collection('interviews').doc(scanCursor).get();
+      if (!cursorDoc.exists) break;
+      q = q.startAfter(cursorDoc);
     }
 
-    const snap = await q.get();
+    let snap;
+    try {
+      snap = await q.get();
+    } catch (err) {
+      if (!pushFilters || !isRetryableQueryError(err)) throw err;
+      pushFilters = false;
+      q = buildQuery(false);
+      if (cursorDoc) q = q.startAfter(cursorDoc);
+      snap = await q.get();
+    }
+
     if (snap.empty) break;
 
     for (const doc of snap.docs) {
       const row = toInterview(doc);
+      if (userId && String(row['userId'] || '') !== userId) continue;
+      if (scope && !matchesAdminScope(row, scope)) continue;
       if (!matchesFilters(row, { search, statusFilter, originFilter })) continue;
       matches.push(row);
       if (matches.length >= pageSize) {
@@ -225,14 +249,78 @@ async function scanForSearch(args: {
   };
 }
 
-async function assertSuperAdmin(uid: string): Promise<void> {
-  const [primary, legacy] = await Promise.all([
-    db.collection('superAdmins').doc(uid).get(),
-    db.collection('superadmins').doc(uid).get(),
-  ]);
-  if (!primary.exists && !legacy.exists) {
-    throw new AppError(403, 'Super admin access is required');
+interface AdminInterviewScope {
+  adminUid: string;
+  linkIds: Set<string>;
+  inviteIds: Set<string>;
+  candidateEmails: Set<string>;
+}
+
+async function loadAdminInterviewScope(
+  adminUid: string,
+  companyId: string | null = null,
+): Promise<AdminInterviewScope> {
+  const actorUids = [adminUid];
+  if (companyId) {
+    const teamSnap = await db.collection('admin').where('companyId', '==', companyId).get();
+    for (const doc of teamSnap.docs) {
+      if (!actorUids.includes(doc.id)) actorUids.push(doc.id);
+    }
   }
+
+  const linkQueries = actorUids.map((uid) =>
+    db.collection('InterviewLinks').where('createdBy', '==', uid).select().limit(500).get(),
+  );
+  if (companyId) {
+    linkQueries.push(db.collection('InterviewLinks').where('companyId', '==', companyId).select().limit(500).get());
+  }
+
+  const candInviteQueries = actorUids.map((uid) =>
+    db.collection('candidateInvites').where('sentBy', '==', uid).select('email').limit(500).get(),
+  );
+  const interviewInviteQueries = actorUids.map((uid) =>
+    db.collection('interviewInvites').where('createdBy', '==', uid).select('candidateEmail').limit(500).get(),
+  );
+
+  const [linkSnaps, candSnaps, ivInviteSnaps] = await Promise.all([
+    Promise.all(linkQueries),
+    Promise.all(candInviteQueries),
+    Promise.all(interviewInviteQueries),
+  ]);
+
+  const linkIds = new Set<string>();
+  for (const snap of linkSnaps) {
+    for (const d of snap.docs) linkIds.add(d.id);
+  }
+
+  const inviteIds = new Set<string>();
+  const candidateEmails = new Set<string>();
+  for (const snap of candSnaps) {
+    for (const d of snap.docs) {
+      inviteIds.add(d.id);
+      const email = String(d.data()['email'] || '').trim().toLowerCase();
+      if (email) candidateEmails.add(email);
+    }
+  }
+  for (const snap of ivInviteSnaps) {
+    for (const d of snap.docs) {
+      inviteIds.add(d.id);
+      const email = String(d.data()['candidateEmail'] || '').trim().toLowerCase();
+      if (email) candidateEmails.add(email);
+    }
+  }
+
+  return { adminUid, linkIds, inviteIds, candidateEmails };
+}
+
+function matchesAdminScope(row: InterviewRow, scope: AdminInterviewScope): boolean {
+  const linkId = String(row['interviewLinkId'] || '');
+  const inviteId = String(row['inviteId'] || '');
+  const email = String(row['candidateEmail'] || '').trim().toLowerCase();
+  if (linkId && scope.linkIds.has(linkId)) return true;
+  if (inviteId && scope.inviteIds.has(inviteId)) return true;
+  if (email && scope.candidateEmails.has(email)) return true;
+  return false;
 }
 
 function clampPageSize(value: number): number {

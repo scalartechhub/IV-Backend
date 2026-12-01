@@ -2,6 +2,7 @@ import { db, getStorageBucket } from '../../config/firebase';
 import { AppError } from '../../shared/utils';
 import { DocumentSnapshot, Query } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
+import { resolveAdminActor } from './admin-accounts.service';
 
 export interface AdminUserListInput {
   actorUid: string;
@@ -28,7 +29,11 @@ const BATCH = 30;
 const MAX_BATCHES = 20;
 
 export async function listAdminUsers(input: AdminUserListInput): Promise<AdminUserListResult> {
-  await assertSuperAdmin(input.actorUid);
+  const actor = await resolveAdminActor(input.actorUid);
+
+  if (actor.role !== 'super_admin') {
+    return listScopedInvitedUsers(actor.uid, input);
+  }
 
   const pageSize = clampPageSize(input.pageSize);
   const sort = input.sort || 'recent';
@@ -123,14 +128,49 @@ async function attachResumeSummaries(users: UserRow[]): Promise<UserRow[]> {
   });
 }
 
-async function assertSuperAdmin(uid: string): Promise<void> {
-  const [primary, legacy] = await Promise.all([
-    db.collection('superAdmins').doc(uid).get(),
-    db.collection('superadmins').doc(uid).get(),
+async function getInvitedCandidateEmails(adminUid: string): Promise<Set<string>> {
+  const [candInvites, interviewInvites] = await Promise.all([
+    db.collection('candidateInvites').where('sentBy', '==', adminUid).get(),
+    db.collection('interviewInvites').where('createdBy', '==', adminUid).get(),
   ]);
-  if (!primary.exists && !legacy.exists) {
-    throw new AppError(403, 'Super admin access is required');
+  const emails = new Set<string>();
+  for (const doc of candInvites.docs) {
+    const email = String(doc.data()['email'] || '').trim().toLowerCase();
+    if (email) emails.add(email);
   }
+  for (const doc of interviewInvites.docs) {
+    const email = String(doc.data()['candidateEmail'] || '').trim().toLowerCase();
+    if (email) emails.add(email);
+  }
+  return emails;
+}
+
+async function listScopedInvitedUsers(
+  adminUid: string,
+  input: AdminUserListInput,
+): Promise<AdminUserListResult> {
+  const invitedEmails = await getInvitedCandidateEmails(adminUid);
+  if (invitedEmails.size === 0) {
+    return { users: [], nextCursor: null, total: 0 };
+  }
+
+  const matches: UserRow[] = [];
+  for (const emailChunk of chunks(Array.from(invitedEmails), 10)) {
+    const snap = await db.collection('users').where('email', 'in', emailChunk).get();
+    for (const doc of snap.docs) {
+      matches.push(toUser(doc));
+    }
+  }
+
+  const filtered = await applyFilters(matches, input);
+  const pageSize = clampPageSize(input.pageSize);
+  const paged = filtered.slice(0, pageSize);
+  const withResumes = await attachResumeSummaries(paged);
+  return {
+    users: withResumes.map(serializeUser),
+    nextCursor: null,
+    total: filtered.length,
+  };
 }
 
 export interface AdminUserResumeResult {
@@ -154,9 +194,20 @@ export async function getAdminUserResume(
   actorUid: string,
   targetUid: string,
 ): Promise<AdminUserResumesResult> {
-  await assertSuperAdmin(actorUid);
+  const actor = await resolveAdminActor(actorUid);
   const uid = (targetUid || '').trim();
   if (!uid) throw new AppError(400, 'User id is required');
+
+  if (actor.role !== 'super_admin') {
+    const [userSnap, invitedEmails] = await Promise.all([
+      db.collection('users').doc(uid).get(),
+      getInvitedCandidateEmails(actor.uid),
+    ]);
+    const email = String(userSnap.data()?.['email'] || '').trim().toLowerCase();
+    if (!email || !invitedEmails.has(email)) {
+      throw new AppError(403, 'You can only access resumes for candidates you invited.');
+    }
+  }
 
   const bucketName = getStorageBucket();
   if (!bucketName) throw new AppError(500, 'Storage bucket is not configured');

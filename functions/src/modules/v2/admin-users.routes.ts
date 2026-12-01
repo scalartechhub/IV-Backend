@@ -1,10 +1,32 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../middleware/async.middleware';
-import { sendSuccess } from '../../shared/responses';
+import { sendCreated, sendSuccess } from '../../shared/responses';
+import { createAdminAccount } from './admin-accounts.service';
 import { getAdminUserResume, listAdminUsers } from './admin-users.service';
 import { listAdminInterviews } from './admin-interviews.service';
 
 const router = Router();
+
+router.post(
+  '/admins',
+  asyncHandler(async (req, res) => {
+    const body = (req.body || {}) as {
+      email?: string;
+      password?: string;
+      displayName?: string;
+      role?: string;
+      companyId?: string | null;
+    };
+    const admin = await createAdminAccount(req.user!.uid, {
+      email: String(body.email || ''),
+      password: String(body.password || ''),
+      displayName: String(body.displayName || ''),
+      role: body.role,
+      companyId: body.companyId ?? null,
+    });
+    sendCreated(res, { admin }, 'Admin account created');
+  }),
+);
 
 router.get(
   '/users',

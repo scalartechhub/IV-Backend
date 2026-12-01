@@ -281,46 +281,6 @@ router.post(
   }),
 );
 
-// ─── GET /list & GET /list/:linkId — List Invites ────────────────────────────
-
-router.get(
-  ['/list', '/list/:linkId'],
-  verifyToken,
-  asyncHandler(async (req, res) => {
-    const rawParam = req.params?.['linkId'];
-    const rawQuery = req.query?.['linkId'];
-    const rawLinkId = typeof rawParam === 'string' ? rawParam : (typeof rawQuery === 'string' ? rawQuery : undefined);
-    const linkId = rawLinkId && rawLinkId !== 'all' ? rawLinkId : undefined;
-    const status = typeof req.query?.['status'] === 'string' ? req.query['status'] : undefined;
-
-    let queryRef: FirebaseFirestore.Query = db.collection(INVITES_COLLECTION);
-
-    if (linkId) {
-      queryRef = queryRef.where('interviewLinkId', '==', linkId);
-    }
-    if (status) {
-      queryRef = queryRef.where('status', '==', status);
-    }
-
-    const snap = await queryRef.limit(200).get();
-    const invites = snap.docs.map(doc => {
-      const data = doc.data();
-      return {
-        ...data,
-        id: doc.id,
-        sentAt: data.sentAt?.toDate?.() || null,
-        openedAt: data.openedAt?.toDate?.() || null,
-        startedAt: data.startedAt?.toDate?.() || null,
-        completedAt: data.completedAt?.toDate?.() || null,
-        revokedAt: data.revokedAt?.toDate?.() || null,
-        expiresAt: data.expiresAt?.toDate?.() || null,
-      };
-    });
-
-    sendSuccess(res, invites, `Fetched ${invites.length} invite(s)`);
-  }),
-);
-
 // ─── POST /resend/:inviteId — Resend Invitation ────────────────────────────────
 
 router.post(

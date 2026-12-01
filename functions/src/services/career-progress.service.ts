@@ -570,8 +570,12 @@ export async function computeCareerProgressForAllUsers(): Promise<void> {
       'readiness',
       'readinessScore',
       'readinessDeltaThisWeek',
+      'peerComparisonPercent',
+      'updatedAt',
     )
     .get();
+
+  const activeCutoffMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
 
   const allUsers: CareerUser[] = [];
   const byRole = new Map<string, CareerUser[]>();
@@ -598,6 +602,23 @@ export async function computeCareerProgressForAllUsers(): Promise<void> {
       const interviews = resolveInterviewCount(user);
       // Skip Firestore subcollection queries for users with zero completed interviews.
       if (interviews === 0) continue;
+
+      // Skip full subcollection recomputation for inactive users (>30 days since last update)
+      // once their initial peerComparisonPercent has already been computed.
+      const updatedVal = user.updatedAt as unknown;
+      const lastUpdatedMs =
+        updatedVal && typeof (updatedVal as { toDate?: () => Date }).toDate === 'function'
+          ? (updatedVal as { toDate: () => Date }).toDate().getTime()
+          : updatedVal
+            ? Date.parse(String(updatedVal))
+            : NaN;
+      if (
+        typeof user.peerComparisonPercent === 'number' &&
+        !Number.isNaN(lastUpdatedMs) &&
+        lastUpdatedMs < activeCutoffMs
+      ) {
+        continue;
+      }
 
       const { you, readiness } = await loadCurrentPerformance(db, user.uid, user);
       const interviewStats = await loadInterviewMilestoneStats(db, user.uid);
