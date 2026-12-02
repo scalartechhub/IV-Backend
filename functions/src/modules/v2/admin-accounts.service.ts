@@ -202,3 +202,43 @@ export async function createAdminAccount(
     createdAt: new Date().toISOString(),
   };
 }
+
+export async function deleteAdminAccount(
+  actorUid: string,
+  targetUid: string,
+): Promise<{ uid: string }> {
+  const actor = await resolveAdminActor(actorUid);
+  if (actor.role !== 'super_admin') {
+    throw new AppError(403, 'Only super admins can delete portal users.');
+  }
+
+  const uid = String(targetUid || '').trim();
+  if (!uid) {
+    throw new AppError(400, 'Target user ID is required.');
+  }
+  if (uid === actor.uid) {
+    throw new AppError(400, 'You cannot delete your own account.');
+  }
+
+  const adminRef = db.collection(ADMIN_COLLECTION).doc(uid);
+  const adminSnap = await adminRef.get();
+  const targetEmail = String(adminSnap.data()?.['email'] || '').trim().toLowerCase();
+  if (targetEmail && BOOTSTRAP_SUPER_ADMINS.has(targetEmail)) {
+    throw new AppError(403, 'Bootstrap super admin accounts cannot be deleted.');
+  }
+
+  if (adminSnap.exists) {
+    await adminRef.delete();
+  }
+
+  try {
+    await auth.deleteUser(uid);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (code !== 'auth/user-not-found') {
+      throw err;
+    }
+  }
+
+  return { uid };
+}

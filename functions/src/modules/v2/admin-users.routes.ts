@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../middleware/async.middleware';
 import { sendCreated, sendSuccess } from '../../shared/responses';
-import { createAdminAccount } from './admin-accounts.service';
+import { createAdminAccount, deleteAdminAccount } from './admin-accounts.service';
 import { getAdminUserResume, listAdminUsers } from './admin-users.service';
 import { listAdminInterviews } from './admin-interviews.service';
 
@@ -25,6 +25,14 @@ router.post(
       companyId: body.companyId ?? null,
     });
     sendCreated(res, { admin }, 'Admin account created');
+  }),
+);
+
+router.delete(
+  '/admins/:uid',
+  asyncHandler(async (req, res) => {
+    const result = await deleteAdminAccount(req.user!.uid, String(req.params.uid || ''));
+    sendSuccess(res, result, 'Admin account deleted');
   }),
 );
 

@@ -1248,6 +1248,7 @@ async function syncCandidateInvitesOnInterviewStart(
       if (directDoc.exists && directDoc.data()?.status !== 'REVOKED') {
         await directDoc.ref.update({
           status: 'STARTED',
+          userId: uid,
           startedAt: FieldValue.serverTimestamp(),
           interviewSessionId: interviewId,
           interviewId,
@@ -1308,6 +1309,7 @@ async function syncCandidateInvitesOnInterviewStart(
       const targetDoc = matchingDocs[0];
       await targetDoc.ref.update({
         status: 'STARTED',
+        userId: uid,
         startedAt: FieldValue.serverTimestamp(),
         interviewSessionId: interviewId,
         interviewId,
@@ -1330,6 +1332,7 @@ async function syncCandidateInvitesOnInterviewStart(
       await newInviteRef.set({
         interviewLinkId: interviewLinkId || targetId,
         jdId: jdId || targetId,
+        userId: uid,
         email: email || '',
         name: candidateName,
         inviteUrl: `https://www.app.interviewup.ai/jd-view/${targetId}`,
@@ -1370,6 +1373,7 @@ async function syncCandidateInvitesOnInterviewComplete(
       if (inviteSnap.exists && inviteSnap.data()?.status !== 'REVOKED') {
         await inviteSnap.ref.update({
           status: 'COMPLETED',
+          userId: uid,
           score,
           completedAt: FieldValue.serverTimestamp(),
           interviewSessionId: interviewId,
@@ -1478,6 +1482,7 @@ async function syncCandidateInvitesOnInterviewComplete(
         seenIds.add(doc.id);
         batch.update(doc.ref, {
           status: 'COMPLETED',
+          userId: uid,
           score,
           completedAt: FieldValue.serverTimestamp(),
           interviewSessionId: interviewId,
@@ -1515,6 +1520,7 @@ async function syncCandidateInvitesOnInterviewComplete(
       await newInviteRef.set({
         interviewLinkId: resolvedLinkId || targetId,
         jdId: resolvedJdId || targetId,
+        userId: uid,
         email: email || '',
         name: candidateName,
         inviteUrl: `https://www.app.interviewup.ai/jd-view/${targetId}`,
