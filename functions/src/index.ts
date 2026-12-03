@@ -8,6 +8,10 @@ import { bootstrapApplication } from "./bootstrap";
 // ACTIVE TRIGGERS & SCHEDULED FUNCTIONS
 // ============================================================================
 export { onUserDeleted } from "./triggers/on-user-deleted";
+export {
+  onCompanyRegistrationCreated,
+  onCompanyRegistrationStatusUpdated,
+} from "./triggers/on-company-registration";
 export { checkExpiredSubscriptions } from "./scheduled/check-expired-subscriptions";
 export { computeCareerProgress } from "./scheduled/compute-career-progress";
 export { resetWeeklyDeltas } from "./scheduled/reset-weekly-deltas";

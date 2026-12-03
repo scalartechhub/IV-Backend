@@ -13,6 +13,7 @@ export interface AdminInterviewListInput {
   status?: string;
   origin?: string;
   userId?: string;
+  interviewLinkId?: string;
 }
 
 export interface AdminInterviewListResult {
@@ -63,8 +64,49 @@ export async function listAdminInterviews(
   const statusFilter = normalizeStatus(input.status);
   const originFilter = normalizeOrigin(input.origin);
   const userId = input.userId?.trim() || '';
+  const interviewLinkId = input.interviewLinkId?.trim() || '';
 
   const cursor = input.cursor?.trim() || null;
+
+  if (interviewLinkId) {
+    return queryByLinkIdInMemory({
+      pageSize,
+      direction,
+      search,
+      statusFilter,
+      originFilter,
+      userId,
+      interviewLinkId,
+      cursor,
+      scope,
+    });
+  }
+
+  // Fast path for non-search source-filtered queries when composite index isn't deployed yet
+  // or when scoped to an admin: single-field equality on interviewOrigin needs no composite index.
+  if (!search && !userId && originFilter !== 'ALL') {
+    try {
+      return await queryPage({
+        pageSize,
+        direction,
+        statusFilter,
+        originFilter,
+        userId,
+        cursor,
+        scope,
+      });
+    } catch (err) {
+      if (!isRetryableQueryError(err)) throw err;
+      return await queryByOriginInMemory({
+        pageSize,
+        direction,
+        statusFilter,
+        originFilter,
+        cursor,
+        scope,
+      });
+    }
+  }
 
   // Search or admin-scoped listing uses projected scan so only owned records are returned.
   if (search || scope) {
@@ -114,8 +156,9 @@ async function queryPage(args: {
   originFilter: InterviewOriginFilter;
   userId: string;
   cursor: string | null;
+  scope?: AdminInterviewScope | null;
 }): Promise<AdminInterviewListResult> {
-  const { pageSize, direction, statusFilter, originFilter, userId, cursor } = args;
+  const { pageSize, direction, statusFilter, originFilter, userId, cursor, scope } = args;
 
   let q: Query = db.collection('interviews');
 
@@ -131,7 +174,8 @@ async function queryPage(args: {
     q = q.where('interviewOrigin', '==', originFilter);
   }
 
-  q = q.orderBy('createdAt', direction).select(...LIST_SELECT).limit(pageSize + 1);
+  const fetchLimit = scope ? Math.max(pageSize * 5, 100) : pageSize + 1;
+  q = q.orderBy('createdAt', direction).select(...LIST_SELECT).limit(fetchLimit);
 
   if (cursor) {
     const cursorSnap = await db.collection('interviews').doc(cursor).get();
@@ -146,16 +190,111 @@ async function queryPage(args: {
     .map(toInterview)
     .filter(row => row.isDeleted !== true)
     // Defensive in-memory origin check if index returned unexpected rows
-    .filter(row => originFilter === 'ALL' || resolveOrigin(row) === originFilter);
+    .filter(row => originFilter === 'ALL' || resolveOrigin(row) === originFilter)
+    .filter(row => !scope || matchesAdminScope(row, scope));
 
   const page = rows.slice(0, pageSize);
-  const hasMore = rows.length > pageSize;
+  const hasMore = rows.length > pageSize || (Boolean(scope) && snap.size === fetchLimit);
   const nextCursor = hasMore && page.length ? page[page.length - 1].id : null;
 
   return {
-    interviews: page.map(serializeInterview),
+    interviews: await attachCandidatePhotos(page.map(serializeInterview)),
     nextCursor,
     total: null,
+  };
+}
+
+/**
+ * Single-field equality query on `interviewOrigin` (automatic Firestore index — no composite index needed).
+ * Sorts and paginates in memory so source-filtered tabs stay fast even before composite indexes are deployed.
+ */
+async function queryByOriginInMemory(args: {
+  pageSize: number;
+  direction: 'asc' | 'desc';
+  statusFilter: string;
+  originFilter: InterviewOrigin;
+  cursor: string | null;
+  scope?: AdminInterviewScope | null;
+}): Promise<AdminInterviewListResult> {
+  const { pageSize, direction, statusFilter, originFilter, cursor, scope } = args;
+  const snap = await db
+    .collection('interviews')
+    .where('interviewOrigin', '==', originFilter)
+    .select(...LIST_SELECT)
+    .get();
+
+  const rows = snap.docs
+    .map(toInterview)
+    .filter((row) => row.isDeleted !== true)
+    .filter((row) => statusFilter === 'ALL' || String(row.status || '').toLowerCase() === statusFilter)
+    .filter((row) => !scope || matchesAdminScope(row, scope))
+    .sort((a, b) => {
+      const ta = toMillis(a.createdAt);
+      const tb = toMillis(b.createdAt);
+      return direction === 'asc' ? ta - tb : tb - ta;
+    });
+
+  const startIdx = cursor ? Math.max(0, rows.findIndex((r) => r.id === cursor) + 1) : 0;
+  const page = rows.slice(startIdx, startIdx + pageSize);
+  const hasMore = startIdx + pageSize < rows.length;
+  const nextCursor = hasMore && page.length ? page[page.length - 1].id : null;
+
+  return {
+    interviews: await attachCandidatePhotos(page.map(serializeInterview)),
+    nextCursor,
+    total: null,
+  };
+}
+
+function toMillis(value: unknown): number {
+  const iso = toIso(value);
+  if (!iso) return 0;
+  const ms = new Date(iso).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+async function queryByLinkIdInMemory(args: {
+  pageSize: number;
+  direction: 'asc' | 'desc';
+  search: string;
+  statusFilter: string;
+  originFilter: InterviewOriginFilter;
+  userId: string;
+  interviewLinkId: string;
+  cursor: string | null;
+  scope?: AdminInterviewScope | null;
+}): Promise<AdminInterviewListResult> {
+  const { pageSize, direction, search, statusFilter, originFilter, userId, interviewLinkId, cursor, scope } = args;
+  const col = db.collection('interviews');
+  const [topSnap, cfgSnap] = await Promise.all([
+    col.where('interviewLinkId', '==', interviewLinkId).select(...LIST_SELECT).get(),
+    col.where('config.interviewLinkId', '==', interviewLinkId).select(...LIST_SELECT).get(),
+  ]);
+
+  const byId = new Map<string, InterviewRow>();
+  for (const doc of [...topSnap.docs, ...cfgSnap.docs]) {
+    if (!byId.has(doc.id)) byId.set(doc.id, toInterview(doc));
+  }
+
+  const rows = Array.from(byId.values())
+    .filter((row) => !userId || String(row['userId'] || '') === userId)
+    .filter((row) => !scope || matchesAdminScope(row, scope))
+    .filter((row) => matchesFilters(row, { search, statusFilter, originFilter }))
+    .sort((a, b) => {
+      const ta = toMillis(a.createdAt);
+      const tb = toMillis(b.createdAt);
+      return direction === 'asc' ? ta - tb : tb - ta;
+    });
+
+  const startIdx = cursor ? Math.max(0, rows.findIndex((r) => r.id === cursor) + 1) : 0;
+  const page = rows.slice(startIdx, startIdx + pageSize);
+  const hasMore = startIdx + pageSize < rows.length;
+  const nextCursor = hasMore && page.length ? page[page.length - 1].id : null;
+
+  return {
+    interviews: await attachCandidatePhotos(page.map(serializeInterview)),
+    nextCursor,
+    total: rows.length,
   };
 }
 
@@ -436,4 +575,37 @@ function toIso(value: unknown): string | null {
     return new Date(seconds * 1000).toISOString();
   }
   return null;
+}
+
+async function attachCandidatePhotos(
+  rows: Array<Record<string, unknown> & { id: string; origin: InterviewOrigin }>,
+): Promise<Array<Record<string, unknown> & { id: string; origin: InterviewOrigin }>> {
+  const userIds = Array.from(
+    new Set(
+      rows
+        .filter((r) => !r['photoURL'] && typeof r['userId'] === 'string' && r['userId'].trim())
+        .map((r) => String(r['userId']).trim()),
+    ),
+  );
+  if (userIds.length === 0) return rows;
+
+  try {
+    const refs = userIds.map((uid) => db.collection('users').doc(uid));
+    const snaps = await db.getAll(...refs, { fieldMask: ['photoURL'] });
+    const photoByUid = new Map<string, string>();
+    for (const snap of snaps) {
+      if (!snap.exists) continue;
+      const photo = snap.data()?.['photoURL'];
+      if (typeof photo === 'string' && photo.trim()) {
+        photoByUid.set(snap.id, photo.trim());
+      }
+    }
+    return rows.map((row) => {
+      const uid = typeof row['userId'] === 'string' ? row['userId'].trim() : '';
+      const photo = row['photoURL'] || (uid ? photoByUid.get(uid) : null) || null;
+      return { ...row, photoURL: photo };
+    });
+  } catch {
+    return rows;
+  }
 }
