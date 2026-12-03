@@ -12,6 +12,7 @@ import type {
 } from '../interfaces/interview.interface';
 import { generateJson } from './gemini-client';
 import { requiredSnippetQuestionCount } from './code-snippet';
+import { AppError } from '../shared/utils';
 
 const scoreNumber = z.coerce.number().min(0).max(100);
 
@@ -127,13 +128,25 @@ function isMeaningfulTurn(text: string | undefined): boolean {
   return (text ?? '').trim().length >= 8;
 }
 
-/** Check if candidate text is a generic refusal, evasion, or filler rather than an answer. */
+/** Check if candidate text is a generic refusal, evasion, greeting, skip, or filler rather than an answer. */
 export function isNonAnswerOrFiller(text: string | undefined): boolean {
   if (!text) return true;
-  const t = text.trim().toLowerCase().replace(/[.,!?;:]+$/, '');
-  return (
-    /^(i (don'?t|do not) know( anything)?|no idea|no clue|skip|pass|repeat the question|can you repeat|i am not sure|not sure|next question|nothing|no answer|idk|n\/a)$/i.test(t)
-  );
+  const trimmed = text.trim();
+  if (!trimmed || /\[skipped question\]/i.test(trimmed)) return true;
+  const t = trimmed.toLowerCase().replace(/[.,!?;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (
+    /^(i (don'?t|do not) know( anything)?|no idea|no clue|skip|pass|repeat( the question| please)?|please repeat|can you repeat( that| the question)?|say that again|i am not sure|not sure|next question|nothing|no answer|idk|n\/a|hello( there)?|hi( there)?|hey( there)?|good (morning|afternoon|evening)|yes|no|ok|okay|sure|thank you|thanks|i am ready|i'?m ready|ready|can you hear me|am i audible|sorry|one second|wait|hold on|bye|goodbye|end interview)$/i.test(t)
+  ) {
+    return true;
+  }
+  const wordCount = t.split(' ').length;
+  if (
+    wordCount <= 12 &&
+    /\b(repeat (the |that )?question|say that again|didn'?t (hear|catch|understand)|can you hear me|am i audible)\b/i.test(t)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Check if candidate text simply parrots or echoes the assistant's previous question. */
@@ -259,38 +272,24 @@ function clampScore(n: number): number {
   return Math.min(100, Math.max(0, Math.round(n)));
 }
 
-/** Used when Gemini scoring fails so interview completion can still persist a report. */
-export function fallbackInterviewScore(questionsAnswered: number): ScoreInterviewResult {
-  const engaged = questionsAnswered > 0;
-  const overall = engaged ? 42 : 18;
+/** Deterministic 0% result when no questions were answered. */
+function zeroScoreResult(): ScoreInterviewResult {
   return {
-    overallScore: overall,
-    technicalScore: engaged ? 38 : 15,
-    communicationScore: engaged ? 55 : 30,
-    confidenceScore: engaged ? 50 : 28,
-    problemSolvingScore: engaged ? 36 : 15,
+    overallScore: 0,
+    technicalScore: 0,
+    communicationScore: 0,
+    confidenceScore: 0,
+    problemSolvingScore: 0,
     skillDeltas: {
-      technical: engaged ? -2 : -5,
+      technical: 0,
       communication: 0,
       confidence: 0,
-      problemSolving: engaged ? -2 : -5,
+      problemSolving: 0,
     },
-    strengths: engaged
-      ? [
-          'Stayed engaged and submitted answers during the live session',
-          'Communicated responses in a professional spoken format',
-        ]
-      : [
-          'Maintained a professional, respectful communication tone throughout the dialogue',
-          'Demonstrated active engagement and willingness to participate in live technical questioning',
-        ],
-    weaknesses: engaged
-      ? [
-          'Technical depth: expand answers with concrete examples and trade-offs on the topics that were asked.',
-        ]
-      : ['Interview engagement: few scored answers were captured for this session.'],
+    strengths: [],
+    weaknesses: ['No answered questions were recorded during this interview session.'],
     recommendations: [
-      'Revisit the topics from this session and practice answering out loud with a specific example in each response.',
+      'Complete the interview and respond to the questions asked so your skills can be evaluated.',
     ],
     topicOutcomes: [],
     isTechDomainInterview: false,
@@ -624,6 +623,11 @@ export async function scoreInterview(params: {
     fromConversation > 0
       ? fromConversation
       : countCandidateAnswersFromTranscript(params.transcriptSummary);
+
+  if (questionsAnswered === 0) {
+    return omitUndefinedScoreFields(zeroScoreResult());
+  }
+
   const questionsAsked = countAssistantQuestions(params.conversation);
 
   const coverage = computeCoverageMetrics({
@@ -654,26 +658,28 @@ export async function scoreInterview(params: {
     },
   });
 
-  let parsedData: ScoreInterviewResult | null = null;
+  let raw: unknown;
   try {
-    const raw = await generateJson<unknown>({
+    raw = await generateJson<unknown>({
       systemInstruction: SCORING_SYSTEM_PROMPT,
       userPrompt,
     });
-    const parsed = scoreInterviewSchema.safeParse(raw);
-    if (parsed.success) {
-      parsedData = parsed.data;
-    } else {
-      console.error(
-        '[scoreInterview] Invalid scoring JSON from Gemini',
-        parsed.error.message,
-      );
-    }
   } catch (error) {
-    console.error('[scoreInterview] Gemini scoring failed, using transcript fallback', error);
+    console.error('[scoreInterview] Gemini scoring failed', error);
+    if (error instanceof AppError) throw error;
+    throw new AppError(502, 'AI scoring service is currently unavailable. Please try again.');
   }
 
-  const scored = parsedData ?? fallbackInterviewScore(questionsAnswered);
+  const parsed = scoreInterviewSchema.safeParse(raw);
+  if (!parsed.success) {
+    console.error(
+      '[scoreInterview] Invalid scoring JSON from Gemini',
+      parsed.error.message,
+    );
+    throw new AppError(502, 'AI scoring returned an invalid response. Please try again.');
+  }
+
+  const scored = parsed.data;
 
   const coverageAdjusted = applyCoverageAdjustment(scored, {
     durationSec: params.durationSec,

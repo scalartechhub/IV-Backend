@@ -46,8 +46,8 @@ const LIST_SELECT = [
   'results',
 ] as const;
 
-const SCAN_BATCH = 60;
-const SCAN_MAX_BATCHES = 8;
+const SCAN_BATCH = 150;
+const SCAN_MAX_BATCHES = 4;
 
 export async function listAdminInterviews(
   input: AdminInterviewListInput,
@@ -278,14 +278,10 @@ async function loadAdminInterviewScope(
   const candInviteQueries = actorUids.map((uid) =>
     db.collection('candidateInvites').where('sentBy', '==', uid).select('email').limit(500).get(),
   );
-  const interviewInviteQueries = actorUids.map((uid) =>
-    db.collection('interviewInvites').where('createdBy', '==', uid).select('candidateEmail').limit(500).get(),
-  );
 
-  const [linkSnaps, candSnaps, ivInviteSnaps] = await Promise.all([
+  const [linkSnaps, candSnaps] = await Promise.all([
     Promise.all(linkQueries),
     Promise.all(candInviteQueries),
-    Promise.all(interviewInviteQueries),
   ]);
 
   const linkIds = new Set<string>();
@@ -299,13 +295,6 @@ async function loadAdminInterviewScope(
     for (const d of snap.docs) {
       inviteIds.add(d.id);
       const email = String(d.data()['email'] || '').trim().toLowerCase();
-      if (email) candidateEmails.add(email);
-    }
-  }
-  for (const snap of ivInviteSnaps) {
-    for (const d of snap.docs) {
-      inviteIds.add(d.id);
-      const email = String(d.data()['candidateEmail'] || '').trim().toLowerCase();
       if (email) candidateEmails.add(email);
     }
   }
