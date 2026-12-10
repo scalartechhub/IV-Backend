@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import multer from "multer";
+import { auth, db } from "../config/firebase";
 import { appConfig } from "../config/app.config";
 import { AppError } from "../shared/utils";
 import { logger } from "../shared/logger";
@@ -391,27 +392,65 @@ export const errorMiddleware = (
     console.warn(`[${category}] ⚠️ HTTP ${statusCode} — ${methodPath}: ${cleanMessage}`);
   }
 
+  const reqUid =
+    req.user?.uid ||
+    (typeof (req.body as Record<string, unknown> | undefined)?.userId === "string"
+      ? String((req.body as Record<string, unknown>).userId).trim()
+      : "");
+  const reqUserName =
+    typeof req.user?.name === "string" ? req.user.name.trim() : "";
+  const reqUserEmail =
+    typeof req.user?.email === "string" ? req.user.email.trim() : "";
+
   // Also log via structured logger
   logger.error(`[error.middleware] HTTP ${statusCode} ${methodPath}`, {
     statusCode,
     category,
     message: cleanMessage,
     raw: truncate(rawMessage, 200),
+    ...(reqUid ? { userId: reqUid } : {}),
+    ...(reqUserName ? { userName: reqUserName } : {}),
   });
 
-  // Alert Discord with the EXACT SAME status code, category, and clean error message
+  // Alert Discord with the EXACT SAME status code, category, clean error message, and user info
   if (statusCode >= 500 || statusCode === 402 || statusCode === 404 || statusCode === 429) {
-    void teamsAlerter.notify({
-      context: `${req.method} ${req.path}`,
-      error: new Error(cleanMessage),
-      extras: {
-        "Status Code": String(statusCode),
-        "Category": category,
-        "Error Details": truncate(cleanMessage, 300),
-        ...(howToFix ? { "HOW TO FIX": truncate(howToFix, 250) } : {}),
-        "User Agent": req.headers["user-agent"] ?? "unknown",
-      },
-    });
+    void (async () => {
+      let resolvedName = reqUserName;
+      let resolvedEmail = reqUserEmail;
+
+      if (reqUid && (!resolvedName || !resolvedEmail)) {
+        const [userDoc, authRecord] = await Promise.all([
+          db.collection("users").doc(reqUid).get().catch(() => null),
+          auth.getUser(reqUid).catch(() => null),
+        ]);
+        const userData = userDoc?.exists ? (userDoc.data() as Record<string, unknown>) : null;
+        if (!resolvedName) {
+          resolvedName = String(
+            userData?.["displayName"] || userData?.["name"] || authRecord?.displayName || ""
+          ).trim();
+        }
+        if (!resolvedEmail) {
+          resolvedEmail = String(userData?.["email"] || authRecord?.email || "").trim();
+        }
+      }
+
+      await teamsAlerter.notify({
+        context: `${req.method} ${req.path}`,
+        error: new Error(cleanMessage),
+        user: {
+          uid: reqUid || "unauthenticated",
+          name: resolvedName || (reqUid ? "Unknown User" : "Anonymous"),
+          ...(resolvedEmail ? { email: resolvedEmail } : {}),
+        },
+        extras: {
+          "Status Code": String(statusCode),
+          "Category": category,
+          "Error Details": truncate(cleanMessage, 300),
+          ...(howToFix ? { "HOW TO FIX": truncate(howToFix, 250) } : {}),
+          "User Agent": req.headers["user-agent"] ?? "unknown",
+        },
+      });
+    })();
   }
 
   // Send exact status code and consistent JSON body to the client

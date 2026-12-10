@@ -71,6 +71,12 @@ interface AlertOptions {
   error: Error | unknown;
   /** Extra key-value pairs to surface as embed fields */
   extras?: Record<string, string>;
+  /** Authenticated user who encountered the error */
+  user?: {
+    uid?: string;
+    name?: string;
+    email?: string;
+  };
 }
 
 /**
@@ -99,6 +105,27 @@ function buildPayload(
     ? `🚨 Error HTTP ${statusCode} — ${opts.context}`
     : `🚨 Function Failure Detected — ${opts.context}`;
 
+  const userFields: Array<{ name: string; value: string; inline: boolean }> = [];
+  if (opts.user && (opts.user.uid || opts.user.name || opts.user.email)) {
+    const displayName = opts.user.name?.trim() || opts.user.email?.trim() || 'Unknown User';
+    const userLabel =
+      opts.user.email && opts.user.name && opts.user.email !== opts.user.name
+        ? `${displayName} (${opts.user.email})`
+        : displayName;
+    userFields.push({
+      name: '👤 User',
+      value: `\`${userLabel}\``,
+      inline: true,
+    });
+    if (opts.user.uid) {
+      userFields.push({
+        name: '🆔 User ID',
+        value: `\`${opts.user.uid}\``,
+        inline: true,
+      });
+    }
+  }
+
   return {
     username: 'IV Backend Alerts',
     embeds: [
@@ -117,6 +144,7 @@ function buildPayload(
             value: env,
             inline: true,
           },
+          ...userFields,
           ...extraFields,
           {
             name: '❌ Error Message',

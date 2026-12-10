@@ -13,7 +13,7 @@ export const jobDescriptionAnalysisController = async (req: Request, res: Respon
 
     logger.info('[jobDescriptionAnalysis] Starting JD analysis', { textLength: jdText.length });
 
-    const jobDescription = await createJobDescriptionAnalysis(jdText);
+    const jobDescription = await createJobDescriptionAnalysis(jdText, req.user?.uid);
 
     logger.info('[jobDescriptionAnalysis] Successfully created JD analysis', { jdId: jobDescription.id });
 

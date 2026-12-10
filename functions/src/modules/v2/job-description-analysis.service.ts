@@ -1,14 +1,20 @@
 import { aiService } from '../ai/ai.service';
 import { db } from '../../config/firebase';
+import { resolveAdminActor } from './admin-accounts.service';
 import { buildJobDescriptionAnalysisPrompt } from '../../prompts/jd/job-description-analysis.prompt';
 import type { JobDescription } from '../../interfaces/job-description.interface';
 import { AppError } from '../../shared/utils';
 import { v4 as uuidv4 } from 'uuid';
 
-export async function createJobDescriptionAnalysis(jdText: string): Promise<JobDescription> {
+export async function createJobDescriptionAnalysis(
+  jdText: string,
+  actorUid?: string,
+): Promise<JobDescription> {
   if (!jdText || jdText.trim().length < 50) {
     throw new AppError(400, 'Please provide a valid job description text of at least 50 characters.');
   }
+
+  const actor = actorUid ? await resolveAdminActor(actorUid).catch(() => null) : null;
 
   // 1. Construct prompt
   const prompt = buildJobDescriptionAnalysisPrompt(jdText);
@@ -60,8 +66,16 @@ export async function createJobDescriptionAnalysis(jdText: string): Promise<JobD
 
   // 4. Save to Firestore (Collection: jobDescription)
   const docRef = db.collection('jobDescription').doc(newJdId);
-  await docRef.set(jd);
+  const recordToSave = {
+    ...jd,
+    ...(actor?.uid || actorUid ? { createdBy: actor?.uid || actorUid } : {}),
+    ...(actor?.displayName ? { createdByName: actor.displayName } : {}),
+    ...(actor?.email ? { createdByEmail: actor.email } : {}),
+    ...(actor?.role ? { createdByRole: actor.role } : {}),
+    ...(actor?.companyId ? { companyId: actor.companyId } : {}),
+  };
+  await docRef.set(recordToSave);
 
   // 5. Return the full JD back to caller
-  return jd;
+  return recordToSave as JobDescription;
 }

@@ -3,6 +3,7 @@ import { asyncHandler } from '../../middleware/async.middleware';
 import { sendCreated, sendSuccess } from '../../shared/responses';
 import { createAdminAccount, deleteAdminAccount } from './admin-accounts.service';
 import { listAdminInterviews } from './admin-interviews.service';
+import { listPlatformUsers } from './admin-platform-users.service';
 
 const router = Router();
 
@@ -32,6 +33,21 @@ router.delete(
   asyncHandler(async (req, res) => {
     const result = await deleteAdminAccount(req.user!.uid, String(req.params.uid || ''));
     sendSuccess(res, result, 'Admin account deleted');
+  }),
+);
+
+router.get(
+  '/users',
+  asyncHandler(async (req, res) => {
+    const pageSize = Number(req.query.pageSize ?? 10);
+    const result = await listPlatformUsers({
+      actorUid: req.user!.uid,
+      pageSize: Number.isFinite(pageSize) ? pageSize : 10,
+      cursor: typeof req.query.cursor === 'string' ? req.query.cursor : null,
+      search: typeof req.query.search === 'string' ? req.query.search : '',
+      onboarding: typeof req.query.onboarding === 'string' ? req.query.onboarding : 'ALL',
+    });
+    sendSuccess(res, result, 'Users page loaded');
   }),
 );
 
