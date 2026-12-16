@@ -3,7 +3,7 @@
  * v2 live-interview WebSocket bridge (modules/v2/live-interview-ws.ts).
  */
 
-import { GoogleGenAI, Modality, type FunctionDeclaration } from '@google/genai';
+import { GoogleGenAI, Modality, ThinkingLevel, type FunctionDeclaration } from '@google/genai';
 import { firestoreConfigService } from '../config/firestore-config.service';
 import { TRANSCRIBE_ANSWER_PROMPT } from '../prompts/interview/transcription.prompt';
 
@@ -51,8 +51,39 @@ export function getDefaultLiveModel(): string {
 
 export const RESUME_GEMINI_MODEL = 'RESUME_GEMINI_MODEL';
 
-const supportsThinkingConfig = (model: string): boolean =>
-  /gemini-2\./i.test(model);
+/** Gemini 2.x Flash accepts budget 0. Gemini 3 Flash/Lite use a thinking level; Pro rejects both. */
+function thinkingConfigFor(
+  model: string,
+): { thinkingConfig?: { thinkingBudget: number } | { thinkingLevel: ThinkingLevel } } {
+  if (/gemini-2\.5-(flash|lite)|gemini-2\.0-/i.test(model)) {
+    return { thinkingConfig: { thinkingBudget: 0 } };
+  }
+  if (/gemini-3(?:\.\d+)?-(?:flash|lite)/i.test(model)) {
+    return { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } };
+  }
+  return {};
+}
+
+/** Models that just returned 429 are skipped so the next request does not wait on them. */
+const quotaCooldownUntil = new Map<string, number>();
+const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+
+function isQuotaLimited(message: string): boolean {
+  return /429|RESOURCE_EXHAUSTED|exceeded your current quota/i.test(message);
+}
+
+function rememberQuotaLimit(model: string): void {
+  quotaCooldownUntil.set(model, Date.now() + QUOTA_COOLDOWN_MS);
+}
+
+function isQuotaCoolingDown(model: string): boolean {
+  const until = quotaCooldownUntil.get(model) ?? 0;
+  if (until <= Date.now()) {
+    quotaCooldownUntil.delete(model);
+    return false;
+  }
+  return true;
+}
 
 let client: GoogleGenAI | null = null;
 let currentApiKey: string | null = null;
@@ -109,10 +140,12 @@ export async function generateJson<T>(params: {
     primaryModel,
     ...fallbacks.filter((m) => m !== primaryModel),
   ];
+  const readyModels = modelsToTry.filter((model) => !isQuotaCoolingDown(model));
+  const models = readyModels.length > 0 ? readyModels : modelsToTry.slice(-1);
 
   let lastErr: unknown = null;
 
-  for (const model of modelsToTry) {
+  for (const model of models) {
     try {
       const result = await getClient().models.generateContent({
         model,
@@ -122,16 +155,16 @@ export async function generateJson<T>(params: {
           temperature: params.temperature ?? 0.2,
           maxOutputTokens: params.maxOutputTokens ?? 4096,
           responseMimeType: 'application/json',
-          // Gemini 2.5+ thinking tokens add latency and burn output budget on JSON tasks.
-          ...(supportsThinkingConfig(model)
-            ? { thinkingConfig: { thinkingBudget: 0 } }
-            : {}),
+          // One attempt. The SDK otherwise waits on Retry-After before our fallback can run.
+          httpOptions: { retryOptions: { attempts: 1 } },
+          // Thinking tokens delay the first JSON byte and can cut the answer off mid-string.
+          ...thinkingConfigFor(model),
         },
       });
 
       const raw = (result.text ?? '').trim();
       if (!raw) {
-        throw new Error('Empty Gemini response');
+        throw new AppError(502, 'AI returned an empty response. Please try again.');
       }
 
       return parseModelJson<T>(raw);
@@ -140,7 +173,7 @@ export async function generateJson<T>(params: {
       const msg = String(err?.message || err);
 
       if (err instanceof AppError) {
-        if (err.statusCode === 502 && model !== modelsToTry[modelsToTry.length - 1]) {
+        if (err.statusCode === 502 && model !== models[models.length - 1]) {
           console.warn(
             `[gemini-client] Model "${model}" returned unreadable JSON, retrying with fallback model...`,
           );
@@ -172,7 +205,7 @@ export async function generateJson<T>(params: {
         msg.includes('Unexpected token') ||
         msg.includes('is not valid JSON');
 
-      if (isParseError && model !== modelsToTry[modelsToTry.length - 1]) {
+      if (isParseError && model !== models[models.length - 1]) {
         console.warn(
           `[gemini-client] Model "${model}" returned invalid JSON, retrying with fallback model...`,
         );
@@ -192,7 +225,7 @@ export async function generateJson<T>(params: {
         msg.includes('no longer available') ||
         msg.includes('is not found');
 
-      if (isNotFound && model !== modelsToTry[modelsToTry.length - 1]) {
+      if (isNotFound && model !== models[models.length - 1]) {
         console.warn(
           `[gemini-client] Model "${model}" is no longer available (404), retrying with fallback model...`,
         );
@@ -211,21 +244,41 @@ export async function generateJson<T>(params: {
         );
       }
 
-      const isHighDemand =
+      const isTransientOrRetryable =
         msg.includes('503') ||
+        msg.includes('500') ||
+        msg.includes('429') ||
         msg.includes('high demand') ||
         msg.includes('UNAVAILABLE') ||
         msg.includes('RESOURCE_EXHAUSTED') ||
-        msg.includes('overloaded');
+        msg.includes('INTERNAL') ||
+        msg.includes('overloaded') ||
+        msg.includes('ETIMEDOUT') ||
+        msg.includes('ECONNRESET') ||
+        msg.includes('fetch failed');
 
-      if (isHighDemand && model !== modelsToTry[modelsToTry.length - 1]) {
+      if (isQuotaLimited(msg)) {
+        rememberQuotaLimit(model);
+      }
+
+      if (isTransientOrRetryable && model !== models[models.length - 1]) {
         console.warn(
-          `[gemini-client] Model "${model}" is experiencing high demand, retrying with fallback model...`,
+          `[gemini-client] Model "${model}" failed (${msg.slice(0, 120)}), retrying with fallback model...`,
         );
         continue;
       }
 
-      throw err;
+      if (isTransientOrRetryable) {
+        throw new AppError(
+          503,
+          'Gemini AI is temporarily busy or unavailable. Please try again in a few moments.',
+        );
+      }
+
+      throw new AppError(
+        502,
+        'Failed to generate AI response. Please try again.',
+      );
     }
   }
 
@@ -370,7 +423,7 @@ export async function transcribeInterviewAudio(
       config: {
         temperature: 0,
         maxOutputTokens: 1024,
-        ...(supportsThinkingConfig(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        ...thinkingConfigFor(model),
       },
     });
 

@@ -84,6 +84,7 @@ export const PLAN_FEATURES = {
     nearbyCompanies: false, // NOT allowed for free
     advancedReports: false,
     careerCoach: false,
+    aiVoiceFeedback: false,
     atsScan: false,
     personalizedRoadmap: false,
     systemDesign: false,
@@ -102,6 +103,7 @@ export const PLAN_FEATURES = {
     nearbyCompanies: true,
     advancedReports: true,
     careerCoach: true,
+    aiVoiceFeedback: true,
     atsScan: true,
     personalizedRoadmap: true,
     systemDesign: false,
@@ -120,6 +122,7 @@ export const PLAN_FEATURES = {
     nearbyCompanies: true,
     advancedReports: true,
     careerCoach: true,
+    aiVoiceFeedback: true,
     atsScan: true,
     personalizedRoadmap: true,
     systemDesign: true,

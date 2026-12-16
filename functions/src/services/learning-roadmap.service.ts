@@ -19,6 +19,8 @@ import type {
 } from '../interfaces/learning-roadmap.interface';
 import { generateJson } from '../library/gemini-client';
 import { AppError } from '../shared/utils';
+import { logger } from '../shared/logger';
+import { checkAchievements } from './achievement.service';
 import { ensureAdmin } from '../utils/callable-auth';
 import {
   learningRoadmapCol,
@@ -41,11 +43,15 @@ function stripWeekNumberFromTitle(title: string): string {
   return title.replace(/^\s*week\s*\d+\s*[:.\-–—]?\s*/i, '').trim() || title.trim();
 }
 
+function isQuizPassed(quiz: RoadmapQuiz): boolean {
+  return quiz.isComplete === true && (quiz.score ?? 0) >= PASS_THRESHOLD;
+}
+
 function computeTopicState(topic: RoadmapTopic): RoadmapTopic {
   const totalItems = topic.subtopics.length + topic.quizzes.length;
   const completedItems =
     topic.subtopics.filter((s) => s.isComplete).length +
-    topic.quizzes.filter((q) => q.isComplete).length;
+    topic.quizzes.filter((q) => isQuizPassed(q)).length;
   return {
     ...topic,
     isComplete: totalItems > 0 && completedItems === totalItems,
@@ -191,11 +197,11 @@ export async function generateRoadmap(
       'from foundational to advanced: week 1 = fundamentals, week 2 = advanced/core concepts, week 3 ' +
       '= ecosystem/tooling and performance/best practices, week 4 = system design and interview ' +
       'preparation. Each week title is the theme only (e.g. "Angular Fundamentals"), never include ' +
-      '"Week 1" or a week number in the title. Each week has 7-10 main topics, each covering a distinct concept area, ordered ' +
-      'from foundational to advanced within the week, so the week has real breadth and fully covers ' +
-      'that stage of the technology. Each topic needs: a short name, a one-sentence description, ' +
-      '7-10 subtopic names, a realistic lessonsCount, and 0-4 quizzes (each quiz just a title and a ' +
-      'questionCount between 10 and 15 — do NOT write the actual quiz questions here). Respond ONLY ' +
+      '"Week 1" or a week number in the title. Each week has exactly 5 topics, ordered from foundational ' +
+      'to advanced. Each topic needs: a short name, a description of at most 80 characters, exactly 4 ' +
+      'short subtopic names, a realistic lessonsCount, and at most 1 quiz (title and a questionCount ' +
+      'between 10 and 15 — do NOT write the quiz questions). Keep every string on one line. Put a comma ' +
+      'between fields and close every string with a quote. Respond ONLY ' +
       'with JSON: { "weeks": [ { "weekNumber": number, "title": string, "topics": [ { "name": ' +
       'string, "description": string, "subtopics": string[], "lessonsCount": number, "quizzes": [ { ' +
       '"title": string, "questionCount": number } ] } ] } ] }.',
@@ -343,11 +349,11 @@ export async function activateRoadmap(
   return { ...doc, weeks: computeWeekState(doc.weeks) };
 }
 
+const inFlightSubtopicNotes = new Map<string, Promise<SubtopicNotesDoc>>();
+
 /**
  * Returns cached AI notes for a single subtopic, generating + caching it on demand the first
- * time the user opens it. Each subtopic is its own Gemini call, which keeps notes long and
- * detailed without hitting output token limits, and keeps cost/latency bounded to what the
- * user actually visits.
+ * time the user opens it. Deduplicates concurrent requests for the same subtopic.
  */
 export async function getOrGenerateSubtopicNotes(
   uid: string,
@@ -367,45 +373,59 @@ export async function getOrGenerateSubtopicNotes(
     return cached.data() as SubtopicNotesDoc;
   }
 
-  const { topic, subtopic } = found;
-  const technology = roadmap.technology;
-
-  const raw = await generateJson<{ summary?: unknown; sections?: unknown; keyTakeaways?: unknown }>({
-    systemInstruction:
-      `Write in-depth, interview-ready study notes for the subtopic "${subtopic.name}", part of ` +
-      `the main topic "${topic.name}" while learning "${technology}". The notes must be ` +
-      'comprehensive enough to fully prepare for interview questions on it: explain the concept ' +
-      'thoroughly from first principles, include concrete examples or short code snippets where ' +
-      'relevant, and call out common pitfalls or angles interviewers probe. Respond ONLY with JSON: ' +
-      '{ "summary": string, "sections": [ { "heading": string, "content": string, "bullets": ' +
-      'string[] (optional) } ], "keyTakeaways": string[] }. Keep the notes around 800-1200 words ' +
-      'across 4-6 sections, covering the subtopic thoroughly.',
-    userPrompt: JSON.stringify({ subtopic: subtopic.name, topic: topic.name, technology }),
-    maxOutputTokens: 4096,
-  });
-
-  const parsed = subtopicNotesSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new AppError(
-      502,
-      `Invalid subtopic notes from Gemini: ${parsed.error.message}`,
-    );
+  const key = `${uid}:${roadmapId}:${subtopicId}`;
+  const existing = inFlightSubtopicNotes.get(key);
+  if (existing) {
+    return existing;
   }
 
-  const doc: SubtopicNotesDoc = {
-    subtopicId,
-    subtopicName: subtopic.name,
-    topicId: topic.id,
-    topicName: topic.name,
-    technology,
-    summary: parsed.data.summary,
-    sections: parsed.data.sections,
-    keyTakeaways: parsed.data.keyTakeaways,
-    createdAt: FieldValue.serverTimestamp() as never,
-  };
+  const generation = (async (): Promise<SubtopicNotesDoc> => {
+    const { topic, subtopic } = found;
+    const technology = roadmap.technology;
 
-  await notesRef.set(doc as never);
-  return doc;
+    const raw = await generateJson<{ summary?: unknown; sections?: unknown; keyTakeaways?: unknown }>({
+      systemInstruction:
+        `Write focused, interview-ready study notes for the subtopic "${subtopic.name}", part of ` +
+        `the main topic "${topic.name}" while learning "${technology}". Explain the core concept ` +
+        'clearly, include a concise example or short code snippet where relevant, and highlight ' +
+        'common interview pitfalls. Respond ONLY with valid JSON: ' +
+        '{ "summary": string, "sections": [ { "heading": string, "content": string, "bullets": ' +
+        'string[] (optional) } ], "keyTakeaways": string[] }. Keep the notes concise (around ' +
+        '450-700 words across 3-5 sections) so they load quickly and stay scannable.',
+      userPrompt: JSON.stringify({ subtopic: subtopic.name, topic: topic.name, technology }),
+      maxOutputTokens: 6144,
+    });
+
+    const parsed = subtopicNotesSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new AppError(
+        502,
+        `Invalid subtopic notes from Gemini: ${parsed.error.message}`,
+      );
+    }
+
+    const doc: SubtopicNotesDoc = {
+      subtopicId,
+      subtopicName: subtopic.name,
+      topicId: topic.id,
+      topicName: topic.name,
+      technology,
+      summary: parsed.data.summary,
+      sections: parsed.data.sections,
+      keyTakeaways: parsed.data.keyTakeaways,
+      createdAt: FieldValue.serverTimestamp() as never,
+    };
+
+    await notesRef.set(doc as never);
+    return doc;
+  })();
+
+  inFlightSubtopicNotes.set(key, generation);
+  try {
+    return await generation;
+  } finally {
+    inFlightSubtopicNotes.delete(key);
+  }
 }
 
 /**
@@ -550,7 +570,7 @@ export async function submitQuiz(
       topics: week.topics.map((topic) => {
         if (topic.id !== found.topic.id) return topic;
         const quizzes = topic.quizzes.map((q) =>
-          q.id === quizId ? { ...q, isComplete: true, score } : q,
+          q.id === quizId ? { ...q, isComplete: score >= PASS_THRESHOLD, score } : q,
         );
         return computeTopicState({ ...topic, quizzes });
       }),
@@ -624,6 +644,12 @@ export async function evaluateWeekInterview(
   if (passed && !wasAlreadyPassed) {
     await userRef(db, uid).update({
       'stats.roadmapWeeksCompleted': FieldValue.increment(1),
+    });
+    await checkAchievements(uid).catch((err: unknown) => {
+      logger.error('[learning-roadmap] checkAchievements failed', {
+        uid,
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
   }
 }

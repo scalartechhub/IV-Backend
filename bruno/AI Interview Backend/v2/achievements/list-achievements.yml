@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{baseUrl}}/v2/achievements"
+  url: "{{baseUrl}}/user/achievements"
   auth:
     type: bearer
     token: "{{token}}"

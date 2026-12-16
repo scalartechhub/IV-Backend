@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/v2/payments/verify"
+  url: "{{baseUrl}}/billing/payments/verify"
   headers:
     - name: Content-Type
       value: application/json

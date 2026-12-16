@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{baseUrl}}/v2/usage"
+  url: "{{baseUrl}}/billing/usage"
   auth:
     type: bearer
     token: "{{token}}"

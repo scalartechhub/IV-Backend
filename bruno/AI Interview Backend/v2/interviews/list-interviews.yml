@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{baseUrl}}/v2/interviews?limit=20"
+  url: "{{baseUrl}}/interview/reports?limit=20"
   auth:
     type: bearer
     token: "{{token}}"
@@ -17,13 +17,10 @@ settings:
   maxRedirects: 5
 
 docs: |-
-  List the authenticated user's v2 interviews.
+  List the authenticated user's interview reports.
 
   Query (optional):
-  - `status` — created | device_check | in_progress | completed | abandoned | expired
-  - `mode` — conversational | coding | behavioral | system_design
   - `limit` — 1–50 (default 20)
 
   Examples:
-  - `{{baseUrl}}/v2/interviews?status=completed&limit=10`
-  - `{{baseUrl}}/v2/interviews?mode=coding`
+  - `{{baseUrl}}/interview/reports?limit=10`

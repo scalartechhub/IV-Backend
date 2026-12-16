@@ -140,16 +140,16 @@ Required JSON shape (exact keys):
 }
 
 HARD CONSTRAINTS:
-- careerPath: 20 to 30 topics, priority High|Medium|Low, completed always false, order 1..N
+- careerPath: exactly 10 topics, priority High|Medium|Low, completed always false, order 1..N, each description at most 80 characters
 - recommendedCompanies: exactly 10 well-known reputable employers matched to the stated role/domain; each MUST include website as domain only (e.g. google.com, microsoft.com — no https:// or www.) and skills array of 2-5 concrete skills (no difficulty field)
 - recommendedSessions: exactly 10 items for Practice page; each is { title: short interview title for the card and interview topic, name: primary skill name, subskills: 2-5 short skill names shown as badges }; no duration, difficulty, XP, or question counts
-- skillGapAnalysis: at least 10 skills based on experience level vs target role
-- learningRoadmap: 6 to 8 weeks with title, topics, hours, goal, checkpoint, mockInterview
+- skillGapAnalysis: 6 skills based on experience level vs target role, each reason at most 80 characters
+- learningRoadmap: exactly 4 weeks with title, topics, hours, goal, checkpoint, mockInterview
 - interviewPreparation: MUST include categories: Behavioral, Technical, Coding, System Design, HR, Communication, Resume Discussion, Project Discussion
-- recommendedProjects: 5 to 10 portfolio projects targeting skill gaps
-- recommendedCertifications: exactly 5
-- recommendedResources: mix of Official Docs, Course, Book, YouTube, Practice Platform, GitHub
-- nextActions: exactly 10, ordered by priority (order 1 = highest)
+- recommendedProjects: 4 portfolio projects targeting skill gaps
+- recommendedCertifications: 3
+- recommendedResources: 6 items, mix of Official Docs, Course, Book, YouTube, Practice Platform, GitHub
+- nextActions: 6, ordered by priority (order 1 = highest)
 - confidencePrediction and resumeCompleteness and marketReadinessScore.overallScore: integers 0-100
 - estimatedPreparationWeeks: integer 4-16
 - recommendedInterviewTracks: 3 to 6 track names (may mirror recommendedSessions names)

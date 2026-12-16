@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/v2/interviews/start"
+  url: "{{baseUrl}}/interview/interviews/start"
   headers:
     - name: Content-Type
       value: application/json

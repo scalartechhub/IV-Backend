@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{baseUrl}}/v2/plans"
+  url: "{{baseUrl}}/billing/plans"
 
 settings:
   encodeUrl: true

@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/v2/learning-roadmap/generate"
+  url: "{{baseUrl}}/learning/learning-roadmap/generate"
   headers:
     - name: Content-Type
       value: application/json
@@ -23,8 +23,12 @@ runtime:
   scripts:
     - type: after-response
       code: |-
-        const doc = res.getBody()?.data;
-        const week1 = doc?.weeks?.[0];
+        const body = res.getBody()?.data;
+        const roadmap = body?.roadmap ?? body;
+        if (roadmap?.id) {
+          bru.setEnvVar("roadmapId", roadmap.id);
+        }
+        const week1 = roadmap?.weeks?.[0];
         const topic1 = week1?.topics?.[0];
         if (topic1?.id) {
           bru.setEnvVar("learningRoadmapTopicId", topic1.id);

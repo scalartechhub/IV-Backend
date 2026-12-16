@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/v2/subscriptions/change-plan"
+  url: "{{baseUrl}}/billing/subscriptions/change-plan"
   headers:
     - name: Content-Type
       value: application/json

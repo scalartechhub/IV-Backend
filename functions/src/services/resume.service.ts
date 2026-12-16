@@ -28,6 +28,7 @@ import {
 import { uploadUserResumeFile } from '../modules/storage/storage.service';
 import { AppError } from '../shared/utils';
 import { logger } from '../shared/logger';
+import { checkAchievements } from './achievement.service';
 import { extractPdfText } from '../shared/utils/pdf';
 import { ensureAdmin } from '../utils/callable-auth';
 import {
@@ -930,7 +931,7 @@ async function runCombinedResumeAnalysis(
   const resumeText = extractedText.slice(0, RESUME_PROMPT_CHARS);
   const raw = await generateJson<unknown>({
     model: RESUME_GEMINI_MODEL,
-    maxOutputTokens: 10_240,
+    maxOutputTokens: 6144,
     temperature: 0.2,
     systemInstruction: buildCombinedResumeSystemInstruction(),
     userPrompt: buildCombinedResumeUserPrompt({
@@ -989,7 +990,7 @@ async function runOnboardingPlanGeneration(
       analysis: analysisSummary,
     }),
     temperature: 0.25,
-    maxOutputTokens: 10_240,
+    maxOutputTokens: 6144,
   });
 
   const validated = resumeOnboardingPlanSchema.safeParse(
@@ -1198,6 +1199,13 @@ export async function mergeUserOnboardingFromPlan(
       updatedAt: FieldValue.serverTimestamp(),
     });
   }
+
+  await checkAchievements(uid).catch((err: unknown) => {
+    logger.error('[resume.service] checkAchievements failed', {
+      uid,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  });
 }
 
 /**
@@ -1325,9 +1333,16 @@ export async function analyzeResume(
       atsAnalysis = combined.ats;
       onboardingPlan = combined.onboarding;
     } catch (combinedErr) {
-      logger.warn('[resume.service] combined ATS+onboarding failed; using sequential fallback', {
-        error:
-          combinedErr instanceof Error ? combinedErr.message : String(combinedErr),
+      const combinedStatus = combinedErr instanceof AppError ? combinedErr.statusCode : 0;
+      const combinedMessage =
+        combinedErr instanceof Error ? combinedErr.message : String(combinedErr);
+      const schemaMismatch =
+        combinedStatus === 502 && /Invalid combined /i.test(combinedMessage);
+      if (!schemaMismatch) {
+        throw combinedErr;
+      }
+      logger.warn('[resume.service] combined ATS+onboarding failed schema check; using sequential fallback', {
+        error: combinedMessage,
       });
       atsAnalysis = await runAtsAnalysis(extractedText, input.targetRole);
       onboardingPlan = await runOnboardingPlanGeneration(
@@ -1442,33 +1457,43 @@ export async function analyzeResume(
   }
 
   // Seed users/{uid}.onboarding in background — analysis doc is source of truth for API response.
-  const userPersist = onboardingPlan
-    ? mergeUserOnboardingFromPlan(
-        uid,
-        onboardingPlan,
-        Boolean(atsAnalysis.isCoder),
-        storedTargetRole,
-      )
-    : targetedRolesBackfill
-      ? userRef(db, uid).set(
-          {
-            targetedRoles: targetedRolesBackfill,
-            resumeAnalysisCompleted: true,
-            onboardingAnalysisCompleted: true,
-            isCoder: Boolean(atsAnalysis.isCoder),
-            updatedAt: FieldValue.serverTimestamp(),
-          },
-          { merge: true },
+  const userPersist = (
+    onboardingPlan
+      ? mergeUserOnboardingFromPlan(
+          uid,
+          onboardingPlan,
+          Boolean(atsAnalysis.isCoder),
+          storedTargetRole,
         )
-      : userRef(db, uid).set(
-        {
-          resumeAnalysisCompleted: true,
-          onboardingAnalysisCompleted: true,
-          isCoder: Boolean(atsAnalysis.isCoder),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
+      : targetedRolesBackfill
+        ? userRef(db, uid).set(
+            {
+              targetedRoles: targetedRolesBackfill,
+              resumeAnalysisCompleted: true,
+              onboardingAnalysisCompleted: true,
+              isCoder: Boolean(atsAnalysis.isCoder),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          )
+        : userRef(db, uid).set(
+            {
+              resumeAnalysisCompleted: true,
+              onboardingAnalysisCompleted: true,
+              isCoder: Boolean(atsAnalysis.isCoder),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          )
+  ).then(async () => {
+    if (onboardingPlan) return;
+    await checkAchievements(uid).catch((err: unknown) => {
+      logger.error('[resume.service] checkAchievements failed', {
+        uid,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  });
 
   void userPersist.catch((err: unknown) => {
     logger.error('[resume.service] background user persist failed', {

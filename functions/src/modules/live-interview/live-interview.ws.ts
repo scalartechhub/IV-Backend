@@ -2,7 +2,9 @@ import { WebSocketServer, WebSocket, type RawData } from "ws";
 import type { IncomingMessage, Server } from "http";
 import { URL } from "url";
 import type { Session } from "@google/genai";
-import { auth } from "../../config/firebase";
+import { auth, db } from "../../config/firebase";
+import { COLLECTIONS } from "../../shared/constants";
+import { resolveEffectivePlanTier } from "../subscription/feature-access.service";
 import { logger } from "../../shared/logger";
 import { appConfig } from "../../config/app.config";
 import * as repo from "../interview/interview.repository";
@@ -355,6 +357,7 @@ export const setupLiveInterviewWebSocket = (server: Server): void => {
         interview,
         clientSocket,
         resumeMode,
+        voiceFeedbackEnabled: await resolveVoiceFeedbackEnabled(userId),
         onTranscript: (entry) => transcript.push(entry),
         onSessionEnd: () => {
           activeSessions.delete(clientSocket);
@@ -605,5 +608,19 @@ export const setupLiveInterviewWebSocket = (server: Server): void => {
 
   logger.info(`[live-interview] WebSocket server ready`);
 };
+
+async function resolveVoiceFeedbackEnabled(userId: string): Promise<boolean> {
+  try {
+    const snap = await db.collection(COLLECTIONS.USERS).doc(userId).get();
+    const userData = snap.data() || {};
+    const tier = resolveEffectivePlanTier(userData);
+    if (tier === "free") {
+      return false;
+    }
+    return userData?.coachingPreferences?.aiVoiceFeedback ?? true;
+  } catch {
+    return true;
+  }
+}
 
 export const getLiveWsPath = (): string => "/ws/interview";

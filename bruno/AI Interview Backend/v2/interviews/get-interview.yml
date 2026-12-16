@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{baseUrl}}/v2/interviews/{{v2InterviewId}}"
+  url: "{{baseUrl}}/interview/interviews/{{v2InterviewId}}"
   auth:
     type: bearer
     token: "{{token}}"

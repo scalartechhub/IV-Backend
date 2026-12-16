@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{baseUrl}}/v2/learning-roadmap/topics/{{learningRoadmapTopicId}}/notes"
+  url: "{{baseUrl}}/learning/learning-roadmap/{{roadmapId}}/subtopics/{{learningRoadmapSubtopicId}}/notes"
   auth:
     type: bearer
     token: "{{token}}"

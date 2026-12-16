@@ -1024,58 +1024,58 @@ export async function completeInterview(
     };
   });
 
-  await checkAchievements(uid, {
-    completed: true,
-    overallScore: results.overallScore,
-    xpEarned: txResult.xpEarned,
-    success: results.overallScore >= 70,
-    deliveryScore: results.communicationScore,
-    contentScore: results.technicalScore,
-    scoreImprovement: txResult.scoreImprovement,
-    skillScores: {
-      technical: results.technicalScore,
-      communication: results.communicationScore,
-      confidence: results.confidenceScore,
-      problemSolving: results.problemSolvingScore,
-      behavior: results.behaviorScore ?? 0,
-    },
-  }).catch((err: unknown) => {
-    console.error('[completeInterview] checkAchievements failed', err);
-  });
   const answeredCount =
     countCandidateAnswers(interview.conversation) ||
     countCandidateAnswersFromTranscript(resolvedTranscript);
-  if (answeredCount > 0) {
-    await generateReport(uid, interviewId, results).catch((err: unknown) => {
-      console.error('[completeInterview] generateReport failed', err);
-    });
-  }
-  await updateTopicProfile(db, uid, results.topicOutcomes ?? []).catch(
-    (err: unknown) => {
-      console.error('[completeInterview] updateTopicProfile failed', err);
-    },
-  );
-  await updateUserSkillSignals(db, uid).catch((err: unknown) => {
-    console.error('[completeInterview] updateUserSkillSignals failed', err);
-  });
-  await refreshCareerProgressForUser(uid).catch((err: unknown) => {
-    console.error('[completeInterview] refreshCareerProgressForUser failed', err);
-  });
-
   const roadmapActivity = parseLearningRoadmapActivityId(
     interview.config.sourceRoadmapActivityId,
   );
-  if (roadmapActivity) {
-    await evaluateWeekInterview(
-      uid,
-      roadmapActivity.roadmapId,
-      roadmapActivity.week,
-      results.overallScore,
-      interviewId,
-    ).catch((err: unknown) => {
-      console.error('[completeInterview] evaluateWeekInterview failed', err);
-    });
-  }
+
+  await Promise.all([
+    checkAchievements(uid, {
+      completed: true,
+      overallScore: results.overallScore,
+      xpEarned: txResult.xpEarned,
+      success: results.overallScore >= 70,
+      deliveryScore: results.communicationScore,
+      contentScore: results.technicalScore,
+      scoreImprovement: txResult.scoreImprovement,
+      skillScores: {
+        technical: results.technicalScore,
+        communication: results.communicationScore,
+        confidence: results.confidenceScore,
+        problemSolving: results.problemSolvingScore,
+        behavior: results.behaviorScore ?? 0,
+      },
+    }).catch((err: unknown) => {
+      console.error('[completeInterview] checkAchievements failed', err);
+    }),
+    answeredCount > 0
+      ? generateReport(uid, interviewId, results).catch((err: unknown) => {
+          console.error('[completeInterview] generateReport failed', err);
+        })
+      : Promise.resolve(),
+    updateTopicProfile(db, uid, results.topicOutcomes ?? []).catch((err: unknown) => {
+      console.error('[completeInterview] updateTopicProfile failed', err);
+    }),
+    updateUserSkillSignals(db, uid).catch((err: unknown) => {
+      console.error('[completeInterview] updateUserSkillSignals failed', err);
+    }),
+    refreshCareerProgressForUser(uid).catch((err: unknown) => {
+      console.error('[completeInterview] refreshCareerProgressForUser failed', err);
+    }),
+    roadmapActivity
+      ? evaluateWeekInterview(
+          uid,
+          roadmapActivity.roadmapId,
+          roadmapActivity.week,
+          results.overallScore,
+          interviewId,
+        ).catch((err: unknown) => {
+          console.error('[completeInterview] evaluateWeekInterview failed', err);
+        })
+      : Promise.resolve(),
+  ]);
 
   // Asynchronously update candidateInvites to COMPLETED with score (matching JD / session)
   const interviewJdId = (interview.config as any)?.jdId || (interview as any).jdId;

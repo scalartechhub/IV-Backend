@@ -15,8 +15,13 @@ import {
 import { OverpassResponse } from './osm.types';
 
 export class OsmProvider implements OrganizationLocationProvider {
-  private static readonly DEFAULT_TIMEOUT_MS = 15000;
+  private static readonly DEFAULT_TIMEOUT_MS = 12000;
   private static readonly MAX_ATTEMPTS_PER_ENDPOINT = 2;
+  /** Public mirrors that still answer when the default Overpass host is down. */
+  private static readonly MIRROR_ENDPOINTS = [
+    'https://overpass.osm.ch/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  ];
 
   constructor(
     private readonly queryBuilder: OsmQueryBuilder = osmQueryBuilder,
@@ -55,6 +60,10 @@ export class OsmProvider implements OrganizationLocationProvider {
             executionTimeMs,
           });
 
+          if (elements.length === 0) {
+            throw new Error('Overpass returned no elements');
+          }
+
           return this.normalizer.normalizeMany(elements, searchConfig);
         } catch (err: unknown) {
           lastError = err instanceof Error ? err : new Error(String(err));
@@ -62,7 +71,10 @@ export class OsmProvider implements OrganizationLocationProvider {
             error: lastError.message,
           });
 
-          // Short backoff before next attempt on same endpoint
+          // A 502 or an HTML error page will not succeed on an immediate retry.
+          if (!this.isRetryable(lastError)) {
+            break;
+          }
           if (attempt < OsmProvider.MAX_ATTEMPTS_PER_ENDPOINT) {
             await this.sleep(300);
           }
@@ -93,16 +105,14 @@ export class OsmProvider implements OrganizationLocationProvider {
         signal: controller.signal,
       });
 
+      const body = await response.text();
       if (!response.ok) {
-        throw new Error(`Overpass HTTP ${response.status}: ${response.statusText}`);
+        throw new Error(
+          `Overpass HTTP ${response.status}: ${this.describeFailureBody(body) || response.statusText}`,
+        );
       }
 
-      const data = (await response.json()) as OverpassResponse;
-      if (!data || !Array.isArray(data.elements)) {
-        throw new Error('Invalid response structure from Overpass API');
-      }
-
-      return data.elements;
+      return this.parseOverpassElements(body);
     } finally {
       clearTimeout(timeout);
     }
@@ -119,7 +129,50 @@ export class OsmProvider implements OrganizationLocationProvider {
       process.env.OVERPASS_FALLBACK_API_URL ||
       'https://overpass.kumi.systems/api/interpreter';
 
-    return Array.from(new Set([primary, fallback])).filter(Boolean);
+    return Array.from(
+      new Set([primary, fallback, ...OsmProvider.MIRROR_ENDPOINTS]),
+    ).filter(Boolean);
+  }
+
+  private parseOverpassElements(body: string) {
+    const trimmed = body.trim();
+    if (!trimmed) {
+      throw new Error('Empty Overpass response');
+    }
+    if (trimmed.startsWith('<')) {
+      throw new Error(this.describeFailureBody(trimmed));
+    }
+
+    let data: OverpassResponse;
+    try {
+      data = JSON.parse(trimmed) as OverpassResponse;
+    } catch {
+      throw new Error('Overpass response was not JSON');
+    }
+    if (!data || !Array.isArray(data.elements)) {
+      throw new Error('Invalid response structure from Overpass API');
+    }
+
+    const stamp = data.osm3s?.timestamp_osm_base ?? '';
+    if (!/^\d{4}-\d{2}-\d{2}/.test(stamp)) {
+      throw new Error('Overpass database is unavailable');
+    }
+
+    return data.elements;
+  }
+
+  private describeFailureBody(body: string): string {
+    const remark =
+      /Error<\/strong>:\s*([^<]+)/i.exec(body)?.[1] ??
+      /<remark>([^<]+)<\/remark>/i.exec(body)?.[1];
+    if (remark?.trim()) {
+      return remark.trim();
+    }
+    return 'Overpass returned an error page';
+  }
+
+  private isRetryable(error: Error): boolean {
+    return /network|fetch failed/i.test(error.message);
   }
 
   private sleep(ms: number): Promise<void> {

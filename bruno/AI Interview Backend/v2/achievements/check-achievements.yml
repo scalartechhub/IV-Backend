@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/v2/achievements/check"
+  url: "{{baseUrl}}/user/achievements/check"
   headers:
     - name: Content-Type
       value: application/json

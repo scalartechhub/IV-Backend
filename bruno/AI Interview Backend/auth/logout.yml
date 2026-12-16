@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/auth/logout"
+  url: "{{baseUrl}}/user/auth/logout"
   auth:
     type: bearer
     token: "{{token}}"

@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/v2/subscriptions/free"
+  url: "{{baseUrl}}/billing/subscriptions/free"
   auth:
     type: bearer
     token: "{{token}}"

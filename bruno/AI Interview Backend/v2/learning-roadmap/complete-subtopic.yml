@@ -5,7 +5,7 @@ info:
 
 http:
   method: PATCH
-  url: "{{baseUrl}}/v2/learning-roadmap/topics/{{learningRoadmapSubtopicId}}/complete"
+  url: "{{baseUrl}}/learning/learning-roadmap/{{roadmapId}}/topics/{{learningRoadmapSubtopicId}}/complete"
   headers:
     - name: Content-Type
       value: application/json

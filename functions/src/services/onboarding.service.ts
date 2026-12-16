@@ -99,7 +99,7 @@ async function runQaOnboardingPlanGeneration(
     systemInstruction: buildQaOnboardingSystemInstruction(),
     userPrompt: buildQaOnboardingUserPrompt(answers),
     temperature: 0.25,
-    maxOutputTokens: 10_240,
+    maxOutputTokens: 6144,
   });
 
   const validated = resumeOnboardingPlanSchema.safeParse(

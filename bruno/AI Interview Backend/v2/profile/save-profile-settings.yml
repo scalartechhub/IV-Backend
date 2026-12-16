@@ -5,7 +5,7 @@ info:
 
 http:
   method: PATCH
-  url: "{{baseUrl}}/v2/profile/settings"
+  url: "{{baseUrl}}/user/profile/settings"
   headers:
     - name: Content-Type
       value: application/json

@@ -15,16 +15,16 @@ ${buildResumeReviewShapeAndRules()}
 onboarding keys: careerPath[{id,title,description,priority:"High"|"Medium"|"Low",estimatedHours,completed:false,order}], recommendedCompanies[{name,website,reason,skills[2-5],priority}] (exactly 10 reputable employers; website = domain only e.g. google.com, no https:// or www.; NO difficulty), recommendedSessions[{title,name,subskills[2-5]}] (exactly 10; title = short interview title for card/topic, name = primary skill, subskills = badge skills; no duration/difficulty/XP), skillGapAnalysis[{name,currentLevel,targetLevel,priority,reason,estimatedHours}], learningRoadmap[{week,title,topics[],hours,goal,checkpoint,mockInterview}], interviewPreparation[{category,questionsCount,priority,recommendation}], recommendedInterviewTracks[], recommendedLearningTechnologies[], targetedRoles[], resumeStrengthSummary, priorityPreparationAreas[], estimatedPreparationWeeks, confidencePrediction, industryRecommendation, jobRoleRecommendation, experienceLevelPrediction, resumeCompleteness, marketReadinessScore{overallScore,strengths[],weaknesses[],hiringReadiness,expectedSalaryBand?}, recommendedProjects[{title,description,skills[],estimatedHours,priority}], recommendedCertifications[{name,provider,reason,priority}], recommendedResources[{title,type:"Official Docs"|"Course"|"Book"|"YouTube"|"Practice Platform"|"GitHub",url?,reason}], nextActions[{order,action,priority,estimatedHours?}].
 
 Counts (concise text, max 90 chars per description/reason):
-- careerPath: 12-18 resume-specific topics
+- careerPath: exactly 10 resume-specific topics
 - recommendedCompanies: exactly 10 reputable companies matched to the resume; each MUST include website as domain only (e.g. google.com) and skills length 2-5
 - recommendedSessions: exactly 10; each has title, name, and subskills length 2-5
-- skillGapAnalysis: 8-12
-- learningRoadmap: 6 weeks
+- skillGapAnalysis: 6
+- learningRoadmap: 4 weeks
 - interviewPreparation: 8 categories (Behavioral, Technical, Coding, System Design, HR, Communication, Resume Discussion, Project Discussion)
-- recommendedProjects: 5-7
-- recommendedCertifications: 5
-- recommendedResources: 8-12 mixed types
-- nextActions: 10
+- recommendedProjects: 4
+- recommendedCertifications: 3
+- recommendedResources: 6 mixed types
+- nextActions: 6
 - recommendedInterviewTracks: 3-5
 - targetedRoles: exactly 5 resume-grounded job-role titles in the SAME industry as the resume (e.g. tech: "Frontend Developer", "React JS Developer"; legal: "Legal Consultant", "Corporate Lawyer", "Legal Analyst", "Litigation Associate", "Compliance Officer") — NEVER mix industries; NEVER skills, topics, modules, or technologies (NOT "Advanced React Hooks", "TypeScript Generics", "Unit Testing"); each MUST be a single role title only — no commas, slashes, "and", "or", or multi-role lists; must differ from each other
 - recommendedLearningTechnologies: 4-10 concrete technology/skill names (e.g. "React", "Node.js", "System Design",

@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{baseUrl}}/v2/payments/history?limit=20"
+  url: "{{baseUrl}}/billing/payments/history?limit=20"
   auth:
     type: bearer
     token: "{{token}}"

@@ -81,6 +81,77 @@ export const extractFirstJsonSlice = (text: string): string | null => {
   return null;
 };
 
+/**
+ * Models sometimes close a string with the next key's quote (`...app "subtopics":`)
+ * or omit the comma between fields. Repair those before giving up and calling another model.
+ */
+function repairModelJson(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escape = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inString) {
+      if (escape) {
+        out += ch;
+        escape = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        escape = true;
+        continue;
+      }
+      if (ch === '"') {
+        if (/^"[A-Za-z_][\w]*"\s*:/.test(raw.slice(i))) {
+          out += '", ';
+          out += ch;
+          inString = true;
+          continue;
+        }
+        inString = false;
+      }
+    } else if (ch === '"') {
+      inString = true;
+    }
+    out += ch;
+  }
+
+  out = out.replace(/([}\]"0-9])(\s+)(?="[A-Za-z_][\w]*"\s*:)/g, "$1,$2");
+
+  if (inString) out += '"';
+  out = out.replace(/,\s*$/, "");
+  const stack: string[] = [];
+  let scanString = false;
+  let scanEscape = false;
+  for (const ch of out) {
+    if (scanString) {
+      if (scanEscape) {
+        scanEscape = false;
+        continue;
+      }
+      if (ch === "\\") {
+        scanEscape = true;
+        continue;
+      }
+      if (ch === '"') scanString = false;
+      continue;
+    }
+    if (ch === '"') {
+      scanString = true;
+      continue;
+    }
+    if (ch === "{" || ch === "[") stack.push(ch);
+    else if ((ch === "}" || ch === "]") && stack.length > 0) stack.pop();
+  }
+  while (stack.length > 0) {
+    const open = stack.pop();
+    out += open === "{" ? "}" : "]";
+  }
+  return out;
+}
+
 export const parseModelJson = <T>(text: string): T => {
   const raw = (text ?? "").trim();
   if (!raw) {
@@ -91,6 +162,12 @@ export const parseModelJson = <T>(text: string): T => {
   const sliced = extractFirstJsonSlice(raw);
   if (sliced && !attempts.includes(sliced)) {
     attempts.push(sliced);
+  }
+  for (const candidate of [...attempts]) {
+    const repaired = repairModelJson(candidate);
+    if (repaired !== candidate && !attempts.includes(repaired)) {
+      attempts.push(repaired);
+    }
   }
 
   for (const candidate of attempts) {

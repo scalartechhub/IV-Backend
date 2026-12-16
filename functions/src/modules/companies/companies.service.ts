@@ -26,6 +26,7 @@ import {
   RawNearbyOrganizationWithDistance,
 } from './organizations/organization-ranking.service';
 import { osmProvider } from './providers/osm/osm.provider';
+import { photonProvider } from './providers/photon/photon.provider';
 import { OrganizationLocationProvider } from './providers/organization-provider.interface';
 
 export class OnboardingIncompleteError extends Error {
@@ -39,6 +40,7 @@ export class OnboardingIncompleteError extends Error {
 export class CompaniesService {
   constructor(
     private readonly provider: OrganizationLocationProvider = osmProvider,
+    private readonly fallbackProvider: OrganizationLocationProvider = photonProvider,
     private readonly aiResolver: CareerAiResolver = careerAiResolver,
     private readonly rankingService: OrganizationRankingService = organizationRankingService,
     private readonly deduplicator: OrganizationDeduplicatorService = organizationDeduplicatorService,
@@ -104,13 +106,29 @@ export class CompaniesService {
     }
 
 
-    // 4. Query organization location provider
-    const rawOrganizations = await this.provider.searchNearby(
-      latitude,
-      longitude,
-      radius,
-      searchConfig
-    );
+    // 4. Query Overpass, then a city-name search when that database is empty.
+    let rawOrganizations: Awaited<ReturnType<OrganizationLocationProvider['searchNearby']>> = [];
+    try {
+      rawOrganizations = await this.provider.searchNearby(
+        latitude,
+        longitude,
+        radius,
+        searchConfig
+      );
+    } catch (err: unknown) {
+      logger.warn('[CompaniesService] Primary organization provider failed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
+    if (rawOrganizations.length === 0) {
+      rawOrganizations = await this.fallbackProvider.searchNearby(
+        latitude,
+        longitude,
+        radius,
+        searchConfig
+      );
+    }
 
     // 5. Calculate distance for each organization using Haversine
     const maxAllowedKm = (radius / 1000) * 1.2; // 20% tolerance beyond radius
@@ -137,8 +155,10 @@ export class CompaniesService {
       limit
     );
 
-    // 8. Cache the ranked organizations
-    this.cacheService.set(cacheKey, ranked);
+    // An empty list is not cached, so the next request can try the map services again.
+    if (ranked.length > 0) {
+      this.cacheService.set(cacheKey, ranked);
+    }
 
     const executionTimeMs = Date.now() - startTime;
     logger.info('[CompaniesService] Request completed successfully', {
@@ -198,13 +218,16 @@ export class CompaniesService {
       params?.targetRole?.trim() ||
       data?.targetRole?.trim();
 
+    const profileTargetRole =
+      (typeof data?.targetRole === 'string' ? data.targetRole.trim() : '') ||
+      (typeof profile?.targetRole === 'string' ? profile.targetRole.trim() : '');
+
     const targetRole =
+      profileTargetRole ||
       params?.targetRole?.trim() ||
       current?.targetRole?.trim() ||
-      profile?.targetRole?.trim() ||
       goal?.targetRoleIds?.[0]?.trim() ||
       data?.onboarding?.selectedRole?.trim() ||
-      data?.targetRole?.trim() ||
       roleId;
 
     const targetCompanies = [

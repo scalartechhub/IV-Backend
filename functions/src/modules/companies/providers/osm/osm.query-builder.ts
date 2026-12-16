@@ -7,7 +7,7 @@ import { CareerSearchConfig } from '../../company.types';
 
 export class OsmQueryBuilder {
   private static readonly MAX_TAG_CLAUSES = 10;
-  private static readonly DEFAULT_TIMEOUT_SECONDS = 15;
+  private static readonly DEFAULT_TIMEOUT_SECONDS = 25;
 
   /**
    * Constructs an Overpass QL query string.

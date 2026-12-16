@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/v2/resumes/analyze"
+  url: "{{baseUrl}}/resume/resumes/analyze"
   body:
     type: multipart-form
     data:
@@ -24,7 +24,7 @@ http:
 runtime:
   variables:
     - name: baseUrl
-      value: http://localhost:5000/api
+      value: http://localhost:5000
   scripts:
     - type: after-response
       code: |-

@@ -24,6 +24,7 @@ export interface GeminiLiveBridgeOptions {
   interview: Interview;
   clientSocket: BrowserWebSocket;
   resumeMode?: LiveResumeMode;
+  voiceFeedbackEnabled?: boolean;
   onTranscript: (entry: LiveTranscriptEntry) => void;
   onSessionEnd: () => void;
   onSessionReady?: (session: Session) => void;
@@ -273,11 +274,13 @@ export const createGeminiLiveBridge = async (
       const inlineData = part.inlineData;
       if (!inlineData?.data) continue;
 
-      enqueueOrSendAi({
-        type: "audio",
-        data: inlineData.data,
-        mimeType: inlineData.mimeType ?? "audio/pcm;rate=24000",
-      });
+      if (options.voiceFeedbackEnabled !== false) {
+        enqueueOrSendAi({
+          type: "audio",
+          data: inlineData.data,
+          mimeType: inlineData.mimeType ?? "audio/pcm;rate=24000",
+        });
+      }
     }
 
     if (serverContent.turnComplete) {
@@ -371,6 +374,7 @@ export const createGeminiLiveBridge = async (
         sendJson(clientSocket, {
           type: "connected",
           message: "Live interview session ready",
+          voiceFeedbackEnabled: options.voiceFeedbackEnabled !== false,
         });
       },
       onmessage: handleGeminiMessage,

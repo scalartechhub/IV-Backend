@@ -1,7 +1,7 @@
 import "./load-env";
 import type { Application } from "express";
 import { setGlobalOptions } from "firebase-functions/v2";
-import { onRequest } from "firebase-functions/v2/https";
+import { onRequest, type HttpsOptions } from "firebase-functions/v2/https";
 import { bootstrapApplication } from "./bootstrap";
 
 // ============================================================================
@@ -15,7 +15,7 @@ export { ogPreview } from "./og-preview";
 
 // ============================================================================
 // DUMMY / UNUSED FUNCTIONS (COMMENTED OUT — NOT IN ACTIVE USE)
-// All core application features are handled directly via the Express REST API (api).
+// All core application features are handled by the domain HTTPS functions below.
 // ============================================================================
 
 // Callable functions (Unused / Dummy — not going to be used)
@@ -39,27 +39,39 @@ setGlobalOptions({
   maxInstances: 10,
 });
 
-let expressApp: Application | null = null;
+type AppModule = { default: Application };
 
-async function getApp(): Promise<Application> {
-  if (expressApp) return expressApp;
+let bootstrapPromise: Promise<void> | null = null;
 
-  await bootstrapApplication();
-  const { default: app } = await import("./app");
-  expressApp = app;
-  return expressApp;
+function ensureBootstrapped(): Promise<void> {
+  if (!bootstrapPromise) {
+    bootstrapPromise = bootstrapApplication().catch((error: unknown) => {
+      bootstrapPromise = null;
+      throw error;
+    });
+  }
+  return bootstrapPromise;
 }
 
-export const api = onRequest(
-  {
-    memory: "1GiB",
-    timeoutSeconds: 300,
-    cors: false,
-  },
-  async (req, res) => {
-    const initializedApp = await getApp();
-    initializedApp(req, res);
-  }
-);
+function bindFunction(options: HttpsOptions, load: () => Promise<AppModule>) {
+  let app: Application | null = null;
+  return onRequest(options, async (req, res) => {
+    if (!app) {
+      await ensureBootstrapped();
+      app = (await load()).default;
+    }
+    app(req, res);
+  });
+}
+
+const light: HttpsOptions = { memory: "512MiB", timeoutSeconds: 60, cors: false };
+const heavy: HttpsOptions = { memory: "1GiB", timeoutSeconds: 300, cors: false };
+
+export const user = bindFunction(light, () => import("./apps/user.app"));
+export const interview = bindFunction(heavy, () => import("./apps/interview.app"));
+export const resume = bindFunction(heavy, () => import("./apps/resume.app"));
+export const learning = bindFunction(heavy, () => import("./apps/learning.app"));
+export const billing = bindFunction(light, () => import("./apps/billing.app"));
+export const admin = bindFunction(light, () => import("./apps/admin.app"));
 
 
