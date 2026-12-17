@@ -1336,20 +1336,26 @@ export async function analyzeResume(
       const combinedStatus = combinedErr instanceof AppError ? combinedErr.statusCode : 0;
       const combinedMessage =
         combinedErr instanceof Error ? combinedErr.message : String(combinedErr);
-      const schemaMismatch =
-        combinedStatus === 502 && /Invalid combined /i.test(combinedMessage);
-      if (!schemaMismatch) {
+      const canSplit = combinedStatus === 502 || combinedStatus === 503;
+      if (!canSplit) {
         throw combinedErr;
       }
-      logger.warn('[resume.service] combined ATS+onboarding failed schema check; using sequential fallback', {
+      logger.warn('[resume.service] combined ATS+onboarding failed; using sequential fallback', {
         error: combinedMessage,
       });
       atsAnalysis = await runAtsAnalysis(extractedText, input.targetRole);
-      onboardingPlan = await runOnboardingPlanGeneration(
-        extractedText,
-        input.targetRole,
-        atsAnalysis,
-      );
+      try {
+        onboardingPlan = await runOnboardingPlanGeneration(
+          extractedText,
+          input.targetRole,
+          atsAnalysis,
+        );
+      } catch (onboardingErr: unknown) {
+        logger.warn('[resume.service] onboarding plan failed after ATS succeeded; saving the scorecard only', {
+          error: onboardingErr instanceof Error ? onboardingErr.message : String(onboardingErr),
+        });
+        onboardingPlan = null;
+      }
     }
   } else {
     atsAnalysis = await runAtsAnalysis(extractedText, input.targetRole);

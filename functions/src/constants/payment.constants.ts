@@ -84,7 +84,7 @@ export const PLAN_FEATURES = {
     nearbyCompanies: false, // NOT allowed for free
     advancedReports: false,
     careerCoach: false,
-    aiVoiceFeedback: false,
+    aiVoiceFeedback: true,
     atsScan: false,
     personalizedRoadmap: false,
     systemDesign: false,

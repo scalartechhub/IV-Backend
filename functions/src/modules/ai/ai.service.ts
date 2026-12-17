@@ -71,7 +71,7 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
 const thinkingConfigFor = (
   model: string,
 ): { thinkingConfig?: { thinkingBudget: number } } => {
-  if (/gemini-2\.5-(flash|lite)|gemini-2\.0-|gemini-2\./i.test(model)) {
+  if (/gemini-2\.5-(flash|lite)/i.test(model)) {
     return { thinkingConfig: { thinkingBudget: 0 } };
   }
   return {};

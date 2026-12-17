@@ -51,17 +51,27 @@ export function getDefaultLiveModel(): string {
 
 export const RESUME_GEMINI_MODEL = 'RESUME_GEMINI_MODEL';
 
-/** Gemini 2.x Flash accepts budget 0. Gemini 3 Flash/Lite use a thinking level; Pro rejects both. */
+/** Gemini 2.5 Flash accepts budget 0. Gemini 2.0 rejects thinkingConfig with HTTP 400. */
 function thinkingConfigFor(
   model: string,
 ): { thinkingConfig?: { thinkingBudget: number } | { thinkingLevel: ThinkingLevel } } {
-  if (/gemini-2\.5-(flash|lite)|gemini-2\.0-/i.test(model)) {
+  if (/gemini-2\.5-(flash|lite)/i.test(model)) {
     return { thinkingConfig: { thinkingBudget: 0 } };
   }
   if (/gemini-3(?:\.\d+)?-(?:flash|lite)/i.test(model)) {
     return { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } };
   }
   return {};
+}
+
+function geminiErrorStatus(err: unknown): number {
+  const status = Number((err as { status?: unknown })?.status);
+  return Number.isFinite(status) ? status : 0;
+}
+
+function geminiErrorText(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  return String(err ?? '');
 }
 
 /** Models that just returned 429 are skipped so the next request does not wait on them. */
@@ -189,6 +199,7 @@ export async function generateJson<T>(params: {
       Math.max(params.maxOutputTokens ?? 8192, 1024),
       MAX_JSON_OUTPUT_TOKENS,
     );
+    let omitThinking = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const result = await getClient().models.generateContent({
@@ -205,7 +216,7 @@ export async function generateJson<T>(params: {
           // One attempt. The SDK otherwise waits on Retry-After before our fallback can run.
           httpOptions: { retryOptions: { attempts: 1 } },
           // Thinking tokens delay the first JSON byte and can cut the answer off mid-string.
-          ...thinkingConfigFor(model),
+          ...(omitThinking ? {} : thinkingConfigFor(model)),
         },
       });
 
@@ -224,9 +235,13 @@ export async function generateJson<T>(params: {
         continue;
       }
       return parsed;
-    } catch (err: any) {
+    } catch (err: unknown) {
       lastErr = err;
-      const msg = String(err?.message || err);
+      const msg = geminiErrorText(err);
+      const status = geminiErrorStatus(err);
+      console.warn(
+        `[gemini-client] Model "${model}" attempt ${attempt + 1} failed (${status || 'n/a'}): ${msg.slice(0, 180)}`,
+      );
 
       if (err instanceof AppError) {
         if (err.statusCode === 502 && attempt === 0) {
@@ -263,7 +278,7 @@ export async function generateJson<T>(params: {
       }
 
       const isParseError =
-        err?.name === 'SyntaxError' ||
+        (err instanceof Error && err.name === 'SyntaxError') ||
         msg.includes('Unexpected non-whitespace character after JSON') ||
         msg.includes('Unexpected token') ||
         msg.includes('is not valid JSON');
@@ -307,7 +322,20 @@ export async function generateJson<T>(params: {
         );
       }
 
+      const thinkingRejected =
+        (status === 400 || msg.includes('400') || msg.includes('INVALID_ARGUMENT')) &&
+        /thinking/i.test(msg);
+      if (thinkingRejected && !omitThinking) {
+        omitThinking = true;
+        console.warn(`[gemini-client] Model "${model}" rejected thinking config, retrying without it.`);
+        continue;
+      }
+
       const isTransientOrRetryable =
+        status === 429 ||
+        status === 500 ||
+        status === 503 ||
+        status === 504 ||
         msg.includes('503') ||
         msg.includes('500') ||
         msg.includes('429') ||
@@ -320,15 +348,18 @@ export async function generateJson<T>(params: {
         msg.includes('ECONNRESET') ||
         msg.includes('fetch failed');
 
-      if (isQuotaLimited(msg)) {
+      if (isQuotaLimited(msg) || status === 429) {
         rememberQuotaLimit(model);
       }
 
-      if (isTransientOrRetryable && model !== models[models.length - 1]) {
-        console.warn(
-          `[gemini-client] Model "${model}" failed (${msg.slice(0, 120)}), retrying with fallback model...`,
-        );
+      if (model !== models[models.length - 1]) {
+        console.warn(`[gemini-client] Model "${model}" failed, retrying with fallback model...`);
         break;
+      }
+
+      if (attempt === 0) {
+        tokenBudget = Math.min(Math.max(tokenBudget * 2, 8192), MAX_JSON_OUTPUT_TOKENS);
+        continue;
       }
 
       if (isTransientOrRetryable) {

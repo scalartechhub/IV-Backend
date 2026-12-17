@@ -111,7 +111,7 @@ export const geminiModel = {
             topK: 40,
             maxOutputTokens,
             responseMimeType: "application/json",
-            ...(/gemini-2\./i.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            ...(/gemini-2\.5-(flash|lite)/i.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
           },
         });
 

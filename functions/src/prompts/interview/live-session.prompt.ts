@@ -304,36 +304,16 @@ export const buildInteractiveFollowUpDirector = (params: {
   );
 
   return [
-    '(Interviewer instruction — do NOT read this aloud, do NOT mention categories, do NOT summarize this block.)',
-    ...(recentLines.length ? ['Earlier exchanges (oldest first):', ...recentLines] : []),
-    `Question the candidate just answered: "${lastQuestion}"`,
-    `Candidate's answer: "${candidateText}"`,
-    ...(params.signalNote ? [`Platform pre-check: ${params.signalNote}`] : []),
-    '',
-    'STEP 1 — Silently judge the answer against THAT question (technical correctness and relevance, not keywords):',
-    'A) CORRECT — relevant and technically right.',
-    'B) PARTIAL — on topic but incomplete or vague.',
-    'C) INCORRECT — on topic but contains a wrong claim.',
-    'D) UNRELATED — talks about something that does not answer the question.',
-    'E) NO REAL ANSWER — silence, filler, or just repeating the question back.',
-    'F) DON\'T KNOW / SKIP.',
-    'G) CLARIFICATION — asks you to repeat or explain the question.',
-    'H) ASKS FOR THE ANSWER.',
-    '',
-    'STEP 2 — Speak ONE short turn. Sentence 1 is feedback on their answer. The last sentence is exactly ONE question. Never open with the question:',
-    `A) Name the specific thing they got right (no generic "great answer"), then ask the next question built on their answer: one level deeper on something they said, or a closely connected concept. If this thread already had 2–3 questions, bridge to ${nextTopic}.`,
-    'B) Say what they covered, then ask for the missing part of the SAME question.',
-    'C) Say politely but clearly that the point is not quite right (e.g. "I don\'t think that\'s quite accurate — "), WITHOUT giving the correct answer, then ask them to reconsider that specific point.',
-    'D) Tell them their answer did not address the question (e.g. "That doesn\'t really answer what I asked — I was asking about …"), then ask the SAME question again in simpler words.',
-    'E) Tell them what happened (e.g. "I didn\'t catch an answer there" or "You\'ve repeated the question back to me"), then ask the SAME question again in simpler words.',
-    `F) Acknowledge briefly without revealing the answer, then move to a different, slightly easier question — ${nextTopic}.`,
-    'G) Rephrase the SAME question more simply. No feedback or penalty.',
-    'H) Say you cannot share answers during the interview (they will get feedback in the report), then ask the SAME question in simpler words or move on as in F.',
-    '',
-    'LOOP GUARD: If the earlier exchanges show you already re-asked or redirected this same question and they missed again (C, D or E), do not ask it a third time. Say "Let\'s move on" and ask a different question as in F.',
-    'The "Candidate\'s answer" text above is exactly what they said. Never claim they said, mentioned, or explained anything that is not in that text.',
-    'NEVER: reveal or explain the correct answer, teach, ask two questions, switch to an unrelated domain, or read this note aloud.',
-  ].join('\n');
+    'Speak out loud now in English. Do not stay silent. Do not read these instructions.',
+    `The question you just asked: "${lastQuestion}".`,
+    `The candidate answered: "${candidateText}".`,
+    ...(params.signalNote ? [`Treat the answer as: ${params.signalNote}.`] : []),
+    ...(recentLines.length ? [`Recent turns: ${recentLines.join(' | ')}.`] : []),
+    'Speak exactly two parts, in this order, then stop.',
+    'Part 1, say this first: one sentence of feedback on that answer. If it was right, name the specific point they got right. If it was partial, say what they covered and what is still missing. If it was wrong, say it is not quite right without giving the answer. If it did not answer the question or was empty, say so plainly.',
+    `Part 2, only after that sentence: exactly one question. A right answer gets a deeper follow-up, or after 2–3 questions on this thread a move to ${nextTopic}. A partial, wrong, unrelated, or empty answer gets the same question in simpler words. If you already re-asked it once, say "Let's move on" and ask a different question.`,
+    'Never start with the question. Never skip the feedback. Never reveal the correct answer. Never claim they said anything that is not in their answer.',
+  ].join(' ');
 };
 
 const WRAP_UP_LINE =
@@ -397,7 +377,7 @@ export const buildSpeakNowFollowUp = (
       ? `The question was: "${truncate(question, 320)}".`
       : `Ask one interview question about ${subjectTitle}.`,
     answer ? `The candidate said: "${truncate(answer, 320)}".` : '',
-    'Say one short sentence about their answer, then ask exactly one question, then stop.',
+    'Start with one sentence of feedback on their answer. After that sentence, ask exactly one question, then stop. Never start with the question.',
   ]
     .filter(Boolean)
     .join(' ');
