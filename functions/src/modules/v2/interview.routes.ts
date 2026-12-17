@@ -175,6 +175,18 @@ router.post(
   }),
 );
 
+router.post(
+  '/:id/settle-expiry',
+  validate(idParamSchema, 'params'),
+  asyncHandler(async (req, res) => {
+    const result = await interviewService.settleInterviewWhenTimeExpires(
+      req.user!.uid,
+      String(req.params.id),
+    );
+    sendSuccess(res, result, 'Interview time expiry settled');
+  }),
+);
+
 router.patch(
   '/:id/status',
   validate(idParamSchema, 'params'),

@@ -7,6 +7,7 @@
     "dev": "npm --prefix functions run dev",
     "dev:dev": "npm --prefix functions run dev:dev",
     "dev:prod": "npm --prefix functions run dev:prod",
+    "finish-pending-invites": "npm --prefix functions run finish-pending-invites",
     "build": "npm --prefix functions run build",
     "start": "npm --prefix functions run start",
     "start:prod": "npm --prefix functions run start:prod",

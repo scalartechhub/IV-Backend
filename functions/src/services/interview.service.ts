@@ -20,11 +20,7 @@ import type { GoalDoc } from '../interfaces/user.interface';
 import { buildGeminiSessionConfig } from '../library/gemini-client';
 import { applyLevelUpdate, resolveLevel } from '../library/level';
 import { writeReadiness } from '../library/readiness';
-import {
-  countCandidateAnswers,
-  countCandidateAnswersFromTranscript,
-  scoreInterview,
-} from '../library/scoring';
+import { scoreInterview } from '../library/scoring';
 import { updateUserSkillSignals } from '../library/skill-signals';
 import { refreshCareerProgressForUser } from './career-progress.service';
 import { loadTopicProfile, updateTopicProfile } from '../library/topic-profile';
@@ -731,6 +727,64 @@ export async function updateInterviewStatus(
   return { id: interviewId, status };
 }
 
+const TERMINAL_INTERVIEW_STATUSES: InterviewStatus[] = ['completed', 'abandoned', 'expired'];
+
+function interviewDurationSec(interview: InterviewDoc): number {
+  const minutes = interview.config?.durationMinutes;
+  if (typeof minutes === 'number' && minutes > 0) return Math.round(minutes * 60);
+  if (typeof interview.durationSec === 'number' && interview.durationSec > 0) {
+    return interview.durationSec;
+  }
+  return 0;
+}
+
+export interface SettleExpiryResult {
+  outcome: 'completed' | 'expired' | 'skipped';
+  status: InterviewStatus;
+}
+
+/**
+ * End an interview whose allotted time has run out.
+ * Scores the saved conversation, marks the interview completed, and generates the report.
+ */
+export async function settleInterviewWhenTimeExpires(
+  uid: string,
+  interviewId: string,
+): Promise<SettleExpiryResult> {
+  const db = ensureAdmin();
+  const ref = interviewRef(db, interviewId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new AppError(404, 'Interview not found.');
+  const interview = snap.data()!;
+  if (interview.userId !== uid) {
+    throw new AppError(403, 'Interview does not belong to the authenticated user.');
+  }
+  if (TERMINAL_INTERVIEW_STATUSES.includes(interview.status)) {
+    return { outcome: 'skipped', status: interview.status };
+  }
+
+  const durationSec = interviewDurationSec(interview);
+  const transcript =
+    formatConversationTranscript(interview.conversation) ||
+    'No conversation was captured during this session.';
+  try {
+    await completeInterview(uid, {
+      interviewId,
+      transcriptSummary: transcript,
+      durationSec,
+      endReason: 'time_expired',
+    });
+    return { outcome: 'completed', status: 'completed' };
+  } catch (error) {
+    if (error instanceof AppError && error.statusCode === 412) {
+      const fresh = await ref.get();
+      const status = (fresh.data()?.status as InterviewStatus | undefined) ?? 'completed';
+      return { outcome: 'skipped', status };
+    }
+    throw error;
+  }
+}
+
 /**
  * Persist device-check results from /interview/setup.
  */
@@ -820,6 +874,15 @@ export async function completeInterview(
 
   const txResult = await db.runTransaction(async (tx) => {
     // --- Reads (Firestore transactions require ALL reads before ANY writes) ---
+    const interviewSnapTx = await tx.get(interviewRef(db, interviewId));
+    if (!interviewSnapTx.exists) {
+      throw new AppError(404, 'Interview not found.');
+    }
+    const liveStatus = interviewSnapTx.data()?.status;
+    if (liveStatus === 'completed' || liveStatus === 'expired' || liveStatus === 'abandoned') {
+      throw new AppError(412, 'Interview is already completed.');
+    }
+
     const userSnap = await tx.get(userRef(db, uid));
     if (!userSnap.exists) {
       throw new AppError(404, 'User document not found.');
@@ -1024,9 +1087,6 @@ export async function completeInterview(
     };
   });
 
-  const answeredCount =
-    countCandidateAnswers(interview.conversation) ||
-    countCandidateAnswersFromTranscript(resolvedTranscript);
   const roadmapActivity = parseLearningRoadmapActivityId(
     interview.config.sourceRoadmapActivityId,
   );
@@ -1050,11 +1110,9 @@ export async function completeInterview(
     }).catch((err: unknown) => {
       console.error('[completeInterview] checkAchievements failed', err);
     }),
-    answeredCount > 0
-      ? generateReport(uid, interviewId, results).catch((err: unknown) => {
-          console.error('[completeInterview] generateReport failed', err);
-        })
-      : Promise.resolve(),
+    generateReport(uid, interviewId, results).catch((err: unknown) => {
+      console.error('[completeInterview] generateReport failed', err);
+    }),
     updateTopicProfile(db, uid, results.topicOutcomes ?? []).catch((err: unknown) => {
       console.error('[completeInterview] updateTopicProfile failed', err);
     }),
@@ -1081,7 +1139,7 @@ export async function completeInterview(
   const interviewJdId = (interview.config as any)?.jdId || (interview as any).jdId;
   const interviewLinkId = (interview.config as any)?.interviewLinkId || (interview as any).interviewLinkId;
   const inviteId = (interview.config as any)?.inviteId || (interview as any).inviteId;
-  void syncCandidateInvitesOnInterviewComplete(
+  await syncCandidateInvitesOnInterviewComplete(
     db,
     uid,
     interviewId,

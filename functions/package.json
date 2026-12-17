@@ -16,7 +16,8 @@
     "serve": "npm run build && firebase emulators:start --only functions",
     "deploy": "firebase deploy --only functions",
     "deploy:trigger:user-deleted": "firebase deploy --only functions:onUserDeleted",
-    "logs": "firebase functions:log"
+    "logs": "firebase functions:log",
+    "finish-pending-invites": "node -e \"process.env.APP_ENV='production'; require('ts-node/register'); require('./src/scripts/finish-pending-invites.ts');\""
   },
   "engines": {
     "node": "22"

@@ -6,7 +6,7 @@
 
 import { bootstrapApplication } from '../bootstrap';
 import { ensureAdmin } from '../utils/callable-auth';
-import { completeInterview } from '../services/interview.service';
+import { settleInterviewWhenTimeExpires } from '../services/interview.service';
 import { logger } from '../shared/logger';
 
 const DEFAULT_DURATION_MINUTES = 30;
@@ -84,26 +84,18 @@ export async function runAutoCompleteStaleInterviews(): Promise<void> {
         ? Number(data['config']['durationMinutes'])
         : DEFAULT_DURATION_MINUTES;
 
-    const maxDurationSec = durationMinutes * 60;
-    const recordedElapsed = Number(data['liveElapsedSec']) || Number(data['durationSec']) || 0;
-    const elapsedSec = Math.min(
-      maxDurationSec,
-      Math.max(1, recordedElapsed > 0 ? Math.floor(recordedElapsed) : maxDurationSec),
-    );
-
     try {
-      await completeInterview(userId, {
-        interviewId: doc.id,
-        transcriptSummary: '',
-        durationSec: elapsedSec,
-        endReason: 'time_expired',
-      });
+      const settled = await settleInterviewWhenTimeExpires(userId, doc.id);
+      if (settled.outcome === 'skipped' && settled.status === 'in_progress') {
+        continue;
+      }
       completedCount += 1;
-      logger.info('[autoCompleteStaleInterviews] Auto-completed expired interview', {
+      logger.info('[autoCompleteStaleInterviews] Settled expired interview', {
         interviewId: doc.id,
         userId,
         durationMinutes,
-        elapsedSec,
+        outcome: settled.outcome,
+        status: settled.status,
       });
     } catch (err) {
       logger.warn('[autoCompleteStaleInterviews] Failed to auto-complete interview', {

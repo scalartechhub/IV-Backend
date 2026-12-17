@@ -14,6 +14,7 @@ export interface AdminInterviewListInput {
   origin?: string;
   userId?: string;
   interviewLinkId?: string;
+  audience?: string;
 }
 
 export interface AdminInterviewListResult {
@@ -54,9 +55,14 @@ export async function listAdminInterviews(
   input: AdminInterviewListInput,
 ): Promise<AdminInterviewListResult> {
   const actor = await resolveAdminActor(input.actorUid);
-  const scope = actor.role !== 'super_admin'
-    ? await loadAdminInterviewScope(actor.uid, actor.role === 'company' ? actor.companyId : null)
-    : null;
+  const audience = actor.role === 'staff' ? 'all' : normalizeAudience(input.audience);
+  const scope = actor.role === 'super_admin'
+    ? (audience === 'all' ? null : await loadSuperAdminAudienceScope(actor.uid, audience))
+    : await loadAdminInterviewScope(
+      actor.uid,
+      actor.role === 'company' ? actor.companyId : null,
+      audience,
+    );
 
   const pageSize = clampPageSize(input.pageSize);
   const direction = (input.sort || 'recent') === 'oldest' ? 'asc' : 'desc';
@@ -388,34 +394,47 @@ async function scanForSearch(args: {
   };
 }
 
+type CreatorAudience = 'all' | 'mine' | 'staff' | 'admins';
+
 interface AdminInterviewScope {
   adminUid: string;
+  audience: CreatorAudience;
+  staffUids: Set<string>;
   linkIds: Set<string>;
+  linkOwnerById: Map<string, string>;
   inviteIds: Set<string>;
+  inviteOwnerById: Map<string, string>;
   candidateEmails: Set<string>;
+  emailOwnerById: Map<string, string>;
 }
 
 async function loadAdminInterviewScope(
   adminUid: string,
   companyId: string | null = null,
+  audience: CreatorAudience = 'all',
 ): Promise<AdminInterviewScope> {
   const actorUids = [adminUid];
+  const staffUids = new Set<string>();
   if (companyId) {
     const teamSnap = await db.collection('admin').where('companyId', '==', companyId).get();
     for (const doc of teamSnap.docs) {
       if (!actorUids.includes(doc.id)) actorUids.push(doc.id);
+      const role = String(doc.data()['role'] || '').toLowerCase();
+      if (role === 'staff' || role === 'admin') staffUids.add(doc.id);
     }
   }
 
   const linkQueries = actorUids.map((uid) =>
-    db.collection('InterviewLinks').where('createdBy', '==', uid).select().limit(500).get(),
+    db.collection('InterviewLinks').where('createdBy', '==', uid).select('createdBy').limit(500).get(),
   );
   if (companyId) {
-    linkQueries.push(db.collection('InterviewLinks').where('companyId', '==', companyId).select().limit(500).get());
+    linkQueries.push(
+      db.collection('InterviewLinks').where('companyId', '==', companyId).select('createdBy').limit(500).get(),
+    );
   }
 
   const candInviteQueries = actorUids.map((uid) =>
-    db.collection('candidateInvites').where('sentBy', '==', uid).select('email').limit(500).get(),
+    db.collection('candidateInvites').where('sentBy', '==', uid).select('email', 'sentBy').limit(500).get(),
   );
 
   const [linkSnaps, candSnaps] = await Promise.all([
@@ -424,31 +443,128 @@ async function loadAdminInterviewScope(
   ]);
 
   const linkIds = new Set<string>();
+  const linkOwnerById = new Map<string, string>();
   for (const snap of linkSnaps) {
-    for (const d of snap.docs) linkIds.add(d.id);
-  }
-
-  const inviteIds = new Set<string>();
-  const candidateEmails = new Set<string>();
-  for (const snap of candSnaps) {
     for (const d of snap.docs) {
-      inviteIds.add(d.id);
-      const email = String(d.data()['email'] || '').trim().toLowerCase();
-      if (email) candidateEmails.add(email);
+      linkIds.add(d.id);
+      const owner = String(d.data()['createdBy'] || '').trim();
+      if (owner) linkOwnerById.set(d.id, owner);
     }
   }
 
-  return { adminUid, linkIds, inviteIds, candidateEmails };
+  const inviteIds = new Set<string>();
+  const inviteOwnerById = new Map<string, string>();
+  const candidateEmails = new Set<string>();
+  const emailOwnerById = new Map<string, string>();
+  for (const snap of candSnaps) {
+    for (const d of snap.docs) {
+      inviteIds.add(d.id);
+      const owner = String(d.data()['sentBy'] || '').trim();
+      if (owner) inviteOwnerById.set(d.id, owner);
+      const email = String(d.data()['email'] || '').trim().toLowerCase();
+      if (email) {
+        candidateEmails.add(email);
+        if (owner) emailOwnerById.set(email, owner);
+      }
+    }
+  }
+
+  return {
+    adminUid,
+    audience,
+    staffUids,
+    linkIds,
+    linkOwnerById,
+    inviteIds,
+    inviteOwnerById,
+    candidateEmails,
+    emailOwnerById,
+  };
+}
+
+async function loadSuperAdminAudienceScope(
+  adminUid: string,
+  audience: CreatorAudience,
+): Promise<AdminInterviewScope> {
+  if (audience === 'mine') {
+    return loadAdminInterviewScope(adminUid, null, 'mine');
+  }
+
+  const [adminSnap, linkSnap, inviteSnap] = await Promise.all([
+    db.collection('admin').select('role').limit(1000).get(),
+    db.collection('InterviewLinks').select('createdBy').limit(2000).get(),
+    db.collection('candidateInvites').select('email', 'sentBy').limit(2000).get(),
+  ]);
+
+  const staffUids = new Set<string>();
+  for (const doc of adminSnap.docs) {
+    const role = String(doc.data()['role'] || '').toLowerCase();
+    if (role === 'staff' || role === 'admin') staffUids.add(doc.id);
+  }
+
+  const linkIds = new Set<string>();
+  const linkOwnerById = new Map<string, string>();
+  for (const doc of linkSnap.docs) {
+    linkIds.add(doc.id);
+    const owner = String(doc.data()['createdBy'] || '').trim();
+    if (owner) linkOwnerById.set(doc.id, owner);
+  }
+
+  const inviteIds = new Set<string>();
+  const inviteOwnerById = new Map<string, string>();
+  const candidateEmails = new Set<string>();
+  const emailOwnerById = new Map<string, string>();
+  for (const doc of inviteSnap.docs) {
+    inviteIds.add(doc.id);
+    const owner = String(doc.data()['sentBy'] || '').trim();
+    if (owner) inviteOwnerById.set(doc.id, owner);
+    const email = String(doc.data()['email'] || '').trim().toLowerCase();
+    if (email) {
+      candidateEmails.add(email);
+      if (owner) emailOwnerById.set(email, owner);
+    }
+  }
+
+  return {
+    adminUid,
+    audience,
+    staffUids,
+    linkIds,
+    linkOwnerById,
+    inviteIds,
+    inviteOwnerById,
+    candidateEmails,
+    emailOwnerById,
+  };
 }
 
 function matchesAdminScope(row: InterviewRow, scope: AdminInterviewScope): boolean {
   const linkId = String(row['interviewLinkId'] || '');
   const inviteId = String(row['inviteId'] || '');
   const email = String(row['candidateEmail'] || '').trim().toLowerCase();
-  if (linkId && scope.linkIds.has(linkId)) return true;
-  if (inviteId && scope.inviteIds.has(inviteId)) return true;
-  if (email && scope.candidateEmails.has(email)) return true;
-  return false;
+
+  let owner = '';
+  let matched = false;
+  if (linkId && scope.linkIds.has(linkId)) {
+    matched = true;
+    owner = scope.linkOwnerById.get(linkId) || '';
+  } else if (inviteId && scope.inviteIds.has(inviteId)) {
+    matched = true;
+    owner = scope.inviteOwnerById.get(inviteId) || '';
+  } else if (email && scope.candidateEmails.has(email)) {
+    matched = true;
+    owner = scope.emailOwnerById.get(email) || '';
+  }
+  if (!matched) return false;
+  if (scope.audience === 'all') return true;
+  if (scope.audience === 'mine') return owner === scope.adminUid;
+  if (scope.audience === 'staff') return scope.staffUids.has(owner);
+  return Boolean(owner) && !scope.staffUids.has(owner);
+}
+
+function normalizeAudience(value?: string): CreatorAudience {
+  if (value === 'mine' || value === 'staff' || value === 'admins') return value;
+  return 'all';
 }
 
 function clampPageSize(value: number): number {

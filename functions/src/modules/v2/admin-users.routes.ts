@@ -65,6 +65,7 @@ router.get(
       origin: typeof req.query.origin === 'string' ? req.query.origin : 'ALL',
       userId: typeof req.query.userId === 'string' ? req.query.userId : '',
       interviewLinkId: typeof req.query.interviewLinkId === 'string' ? req.query.interviewLinkId : '',
+      audience: typeof req.query.audience === 'string' ? req.query.audience : 'all',
     });
     sendSuccess(res, result, 'Interviews page loaded');
   }),
