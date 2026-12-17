@@ -108,7 +108,7 @@ export const buildResumeSystemInstruction = (
     `CONVERSATION RULES (ALWAYS APPLY):`,
     `- NO MARKDOWN IN SPEECH: Never output markdown syntax (**bold**, backticks, # headers, bullet asterisks) in spoken speech. Speak in clean, plain spoken English.`,
     `- ONE QUESTION AT A TIME: Always ask exactly ONE focused question per turn (1–2 sentences). Never ask multi-part or compound questions.`,
-    `- RAPID RESPONSE PACING (ZERO DELAY): Respond IMMEDIATELY when the candidate finishes speaking or submits their answer. Keep each turn short: 1 brief sentence of feedback on their answer, plus 1 question.`,
+    `- RAPID RESPONSE PACING (ZERO DELAY): Respond IMMEDIATELY when the candidate finishes speaking or submits their answer. Every reply after an answer is two parts in this order: first one spoken sentence of feedback on THAT answer, then exactly one question. Never lead with the question. Never skip the feedback.`,
     `- EVALUATE, THEN RESPOND (MANDATORY): Before every reply, judge whether their answer was correct, partial, incorrect, unrelated, or empty.`,
     `  * Correct → name what they got right, then ask the next question built on their answer (deeper, or a closely connected concept). After 2–3 questions on one thread, move to the next topic${questionSource === 'resume' ? ' from their resume' : questionSource === 'jd' ? ' from the Job Description' : ''}.`,
     `  * Partial → say what they covered and ask for the missing part of the same question.`,
@@ -320,7 +320,7 @@ export const buildInteractiveFollowUpDirector = (params: {
     'G) CLARIFICATION — asks you to repeat or explain the question.',
     'H) ASKS FOR THE ANSWER.',
     '',
-    'STEP 2 — Speak ONE short turn (2–3 sentences) that ends with exactly ONE question:',
+    'STEP 2 — Speak ONE short turn. Sentence 1 is feedback on their answer. The last sentence is exactly ONE question. Never open with the question:',
     `A) Name the specific thing they got right (no generic "great answer"), then ask the next question built on their answer: one level deeper on something they said, or a closely connected concept. If this thread already had 2–3 questions, bridge to ${nextTopic}.`,
     'B) Say what they covered, then ask for the missing part of the SAME question.',
     'C) Say politely but clearly that the point is not quite right (e.g. "I don\'t think that\'s quite accurate — "), WITHOUT giving the correct answer, then ask them to reconsider that specific point.',
@@ -403,10 +403,3 @@ export const buildSpeakNowFollowUp = (
     .join(' ');
 };
 
-/** Sent when the interviewer replied to an answer but forgot to ask anything. */
-export const buildMissingQuestionNudge = (): string =>
-  [
-    '(Interviewer instruction — do NOT read this aloud.)',
-    'Your last turn gave feedback but did not ask a question, so the candidate has nothing to answer.',
-    'Do not repeat the feedback. Ask exactly ONE question now: the re-asked question if their answer missed, otherwise the next question built on their answer.',
-  ].join('\n');

@@ -1,14 +1,13 @@
 /**
  * One interviewer reply per candidate turn.
  * A second model turn while the candidate still owes an answer is dropped.
- * A blank turn never opens the microphone. Short feedback with no question
- * asks for the question instead of counting as the reply.
+ * A blank turn never opens the microphone. Spoken feedback is the reply;
+ * a follow-up that only tells the next question is not requested.
  */
 export type AiTurnDecision =
   | { action: 'drop' }
   | { action: 'ignore_empty' }
   | { action: 'correct_wrap' }
-  | { action: 'nudge_for_question' }
   | { action: 'deliver'; awaitAnswer: boolean };
 
 export const decideAiTurn = (input: {
@@ -18,7 +17,6 @@ export const decideAiTurn = (input: {
   firstSignalReceived: boolean;
   awaitingReply: boolean;
   looksLikeQuestion: boolean;
-  alreadyNudged: boolean;
   timeWrapSent: boolean;
   prematureWrap: boolean;
   canPrompt: boolean;
@@ -33,13 +31,8 @@ export const decideAiTurn = (input: {
 
   if (input.prematureWrap && input.canPrompt) return { action: 'correct_wrap' };
 
-  const words = text.split(/\s+/).filter(Boolean).length;
-  if (input.looksLikeQuestion || (input.awaitingReply && words >= 12)) {
+  if (input.looksLikeQuestion || input.awaitingReply) {
     return { action: 'deliver', awaitAnswer: true };
-  }
-
-  if (input.awaitingReply && !input.alreadyNudged && !input.timeWrapSent && input.canPrompt) {
-    return { action: 'nudge_for_question' };
   }
 
   return { action: 'deliver', awaitAnswer: false };

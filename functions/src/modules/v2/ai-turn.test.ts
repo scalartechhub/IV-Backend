@@ -9,7 +9,6 @@ const base = {
   firstSignalReceived: true,
   awaitingReply: false,
   looksLikeQuestion: false,
-  alreadyNudged: false,
   timeWrapSent: false,
   prematureWrap: false,
   canPrompt: true,
@@ -43,13 +42,13 @@ describe('decideAiTurn — one response per turn', () => {
     assert.equal(afterAnswer.action, 'ignore_empty');
   });
 
-  it('asks for the missing question instead of counting short feedback as the reply', () => {
+  it('delivers short feedback as the reply instead of asking for a question-only follow-up', () => {
     const decision = decideAiTurn({
       ...base,
-      text: 'Not quite.',
+      text: 'Not quite — that misses how change detection runs.',
       awaitingReply: true,
     });
-    assert.equal(decision.action, 'nudge_for_question');
+    assert.deepEqual(decision, { action: 'deliver', awaitAnswer: true });
   });
 
   it('treats one long reply as the single turn even without a question mark', () => {

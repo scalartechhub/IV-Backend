@@ -52,7 +52,6 @@ import {
 } from './v2-live-interview.persistence';
 import {
   buildInteractiveFollowUpDirector,
-  buildMissingQuestionNudge,
   buildPrematureWrapCorrection,
   buildResumeKickoffText,
   buildResumeSystemInstruction,
@@ -263,8 +262,6 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
     let timeWrapReminderSent = false;
     /** Director for the current answer; reused by the empty-turn and latency nudges. */
     let currentFollowUpDirector = '';
-    /** One "you forgot to ask a question" nudge per candidate answer. */
-    let missingQuestionNudgeSent = false;
     /** Last answer asked to finish, so an early closing line is legitimate. */
     let candidateAskedToEnd = false;
 
@@ -881,7 +878,6 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
             firstSignalReceived: firstAiSignalReceived,
             awaitingReply: awaitingAiResponse,
             looksLikeQuestion: looksLikeInterviewQuestion(aiText),
-            alreadyNudged: missingQuestionNudgeSent,
             timeWrapSent: timeWrapReminderSent,
             prematureWrap:
               !!aiText &&
@@ -933,17 +929,6 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
               );
               awaitingAiResponse = true;
               sendModelPrompt(buildPrematureWrapCorrection(Math.floor(remainingNow / 60)));
-              armReplyWatchdog();
-              aiTranscriptBuffer = '';
-              return;
-            }
-            if (decision.action === 'nudge_for_question') {
-              missingQuestionNudgeSent = true;
-              awaitingAiResponse = true;
-              logger.warn(
-                `[v2-live-interview] AI reply had no question, nudging interviewId=${interviewId}`,
-              );
-              sendModelPrompt(buildMissingQuestionNudge());
               armReplyWatchdog();
               aiTranscriptBuffer = '';
               return;
@@ -1296,7 +1281,6 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
 
           awaitingAiResponse = true;
           awaitingCandidateAnswer = false;
-          missingQuestionNudgeSent = false;
           void respondToCandidateAnswer(clientCaption, pcm);
           return;
         }

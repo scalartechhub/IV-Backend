@@ -92,9 +92,14 @@ Feedback Guidelines (mandatory — candidate-facing only):
   * 90–100: Exceptional, authoritative, in-depth mastery and precise trade-offs. Reserve 90+ ONLY for truly expert responses.
 
 Coverage rules (mandatory):
-- Score the candidate against questions they were asked and answered, not against a planned quota of unasked questions.
-- If they answered the questions that were asked, do not lower scores because the interviewer asked fewer questions than durationMinutes might allow.
-- Early user exit (they asked to stop / skip remaining time) may lower overallScore; that is about their engagement, not missing interviewer questions.
+- Score only the candidate's actual answers, each one against the interviewer question it followed.
+- The number of real answers is part of the score. One answer is not a full interview.
+  * 1 real answer that correctly addresses its question: overallScore at most 40.
+  * 2 real, relevant answers: overallScore at most 60.
+  * 3 real, relevant answers: overallScore at most 75.
+  * 1 answer that does not address its question (off-topic, nonsense, or a different subject): every score is 0. strengths must be []. weaknesses must say they gave that one answer and it did not respond to the question.
+- Do not invent strengths such as "professional tone" or "showed engagement" when the answer missed the question.
+- Early user exit may lower overallScore further; that is about engagement, not unasked questions.
 
 topicOutcomes rules (mandatory):
 - List 3-8 concise, specific concept/topic names actually discussed in the transcript
@@ -181,6 +186,167 @@ export function countCandidateAnswers(
     }
   }
   return count;
+}
+
+const ANSWER_STOP_WORDS = new Set([
+  'what', 'why', 'how', 'when', 'where', 'which', 'would', 'could', 'should',
+  'about', 'with', 'from', 'that', 'this', 'your', 'have', 'does', 'did',
+  'the', 'and', 'for', 'you', 'can', 'tell', 'explain', 'walk', 'describe',
+  'please', 'into', 'then', 'than', 'they', 'them', 'their', 'just', 'like',
+  'also', 'been', 'were', 'was', 'are', 'our', 'not',
+]);
+
+function contentTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word.length > 3 && !ANSWER_STOP_WORDS.has(word));
+}
+
+export interface ScoredAnswerPair {
+  question: string;
+  answer: string;
+}
+
+/** Each candidate turn paired with the interviewer question it answered. */
+export function pairCandidateAnswers(
+  conversation: InterviewConversationMessage[] | undefined,
+): ScoredAnswerPair[] {
+  if (!conversation?.length) return [];
+  const pairs: ScoredAnswerPair[] = [];
+  let lastQuestion = '';
+  for (const message of conversation) {
+    if (message.role === 'assistant' && isMeaningfulTurn(message.text)) {
+      lastQuestion = message.text.trim();
+    } else if (
+      message.role === 'candidate' &&
+      isMeaningfulTurn(message.text) &&
+      !isNonAnswerOrFiller(message.text) &&
+      !isParrotingQuestion(message.text, lastQuestion)
+    ) {
+      pairs.push({ question: lastQuestion, answer: message.text.trim() });
+    }
+  }
+  return pairs;
+}
+
+/** Same pairing when only the formatted transcript is available. */
+export function pairAnswersFromTranscript(transcript: string): ScoredAnswerPair[] {
+  if (!transcript?.trim()) return [];
+  const pairs: ScoredAnswerPair[] = [];
+  let lastQuestion = '';
+  for (const line of transcript.split(/\r?\n/)) {
+    if (/^\s*(Interviewer|AI|System)\s*:/i.test(line)) {
+      const body = line.replace(/^\s*(Interviewer|AI|System)\s*:/i, '').trim();
+      if (isMeaningfulTurn(body)) lastQuestion = body;
+    } else if (/^\s*(Candidate|User|Applicant)\s*:/i.test(line)) {
+      const body = line.replace(/^\s*(Candidate|User|Applicant)\s*:/i, '').trim();
+      if (
+        isMeaningfulTurn(body) &&
+        !isNonAnswerOrFiller(body) &&
+        !isParrotingQuestion(body, lastQuestion)
+      ) {
+        pairs.push({ question: lastQuestion, answer: body });
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * A short answer that shares no words with the question or the interview topic
+ * did not respond to what was asked. A longer developed answer is left for the model.
+ */
+export function answerAddressesQuestion(
+  answer: string,
+  question: string,
+  topicHints: string[],
+): boolean {
+  const answerTokens = new Set(contentTokens(answer));
+  if (answerTokens.size === 0) return false;
+  if (answerTokens.size >= 12) return true;
+  const references = [...contentTokens(question), ...topicHints.flatMap(contentTokens)];
+  return references.some((token) => answerTokens.has(token));
+}
+
+/** Highest overall score a session can earn from this many real answers. */
+export function maxOverallForAnswerCount(questionsAnswered: number): number {
+  if (questionsAnswered <= 0) return 0;
+  if (questionsAnswered === 1) return 40;
+  if (questionsAnswered === 2) return 60;
+  if (questionsAnswered === 3) return 75;
+  return 100;
+}
+
+function capSkill(value: number | undefined, cap: number): number | undefined {
+  if (value === undefined) return undefined;
+  return Math.min(value, cap);
+}
+
+/**
+ * Ties the report to how many answers were given and whether they addressed the question.
+ * One off-topic answer cannot produce skill scores in the teens.
+ */
+export function applySessionEvidenceAdjustment(
+  scores: ScoreInterviewResult,
+  params: {
+    pairs: ScoredAnswerPair[];
+    topicHints: string[];
+  },
+): ScoreInterviewResult {
+  const pairs = params.pairs;
+  if (!pairs.length) return scores;
+
+  const relevant = pairs.filter((pair) =>
+    answerAddressesQuestion(pair.answer, pair.question, params.topicHints),
+  );
+
+  if (relevant.length === 0) {
+    const asked = pairs[pairs.length - 1]?.question.trim();
+    const missed = asked
+      ? `Only ${pairs.length} answer${pairs.length === 1 ? ' was' : 's were'} given, and ${pairs.length === 1 ? 'it did' : 'they did'} not address the question: "${asked.slice(0, 160)}".`
+      : `Only ${pairs.length} answer${pairs.length === 1 ? ' was' : 's were'} given, and ${pairs.length === 1 ? 'it did' : 'they did'} not address the question that was asked.`;
+    return {
+      ...scores,
+      overallScore: 0,
+      technicalScore: 0,
+      problemSolvingScore: 0,
+      communicationScore: Math.min(scores.communicationScore, 5),
+      confidenceScore: Math.min(scores.confidenceScore, 5),
+      ...(scores.codingScore !== undefined ? { codingScore: 0 } : {}),
+      ...(scores.behaviorScore !== undefined
+        ? { behaviorScore: Math.min(scores.behaviorScore, 5) }
+        : {}),
+      strengths: [],
+      weaknesses: [missed, ...scores.weaknesses].slice(0, 4),
+      skillDeltas: {
+        ...scores.skillDeltas,
+        technical: Math.min(scores.skillDeltas.technical ?? 0, -6),
+        problemSolving: Math.min(scores.skillDeltas.problemSolving ?? 0, -6),
+      },
+    };
+  }
+
+  const allWeak =
+    (scores.topicOutcomes ?? []).length > 0 &&
+    scores.topicOutcomes.every((topic) => topic.status === 'weak');
+  const cap =
+    pairs.length === 1 && allWeak ? 15 : maxOverallForAnswerCount(pairs.length);
+  return {
+    ...scores,
+    overallScore: Math.min(scores.overallScore, cap),
+    technicalScore: Math.min(scores.technicalScore, cap),
+    communicationScore: Math.min(scores.communicationScore, cap),
+    confidenceScore: Math.min(scores.confidenceScore, cap),
+    problemSolvingScore: Math.min(scores.problemSolvingScore, cap),
+    ...(scores.codingScore !== undefined
+      ? { codingScore: capSkill(scores.codingScore, cap) }
+      : {}),
+    ...(scores.behaviorScore !== undefined
+      ? { behaviorScore: capSkill(scores.behaviorScore, cap) }
+      : {}),
+  };
 }
 
 /** Count interviewer turns (proxy for questions asked). */
@@ -492,11 +658,18 @@ const DISALLOWED_STRENGTH_PATTERNS = [
   /completed the session/i,
 ];
 
-/** Remove condescending/robotic one-liners and guarantee constructive professional strengths. */
-export function cleanStrengths(strengths: string[] | undefined): string[] {
+/** Remove condescending/robotic one-liners. Defaults are only added when the session earned a real score. */
+export function cleanStrengths(
+  strengths: string[] | undefined,
+  fillDefaults = true,
+): string[] {
   const filtered = (strengths ?? [])
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && !DISALLOWED_STRENGTH_PATTERNS.some((p) => p.test(s)));
+
+  if (!fillDefaults) {
+    return Array.from(new Set(filtered)).slice(0, 3);
+  }
 
   if (filtered.length >= 2) {
     return Array.from(new Set(filtered)).slice(0, 3);
@@ -640,10 +813,20 @@ export async function scoreInterview(params: {
   const codeSnippetQuestionsAsked = Math.max(0, params.codeSnippetQuestionsAsked ?? 0);
   const codeSnippetQuestionsRequired = requiredSnippetQuestionCount(params.durationMinutes);
 
+  const answerPairs =
+    pairCandidateAnswers(params.conversation).length > 0
+      ? pairCandidateAnswers(params.conversation)
+      : pairAnswersFromTranscript(params.transcriptSummary);
+
   const userPrompt = JSON.stringify({
     mode: params.mode,
     config: params.config,
     transcriptSummary: params.transcriptSummary,
+    answersToGrade: answerPairs.map((pair, index) => ({
+      index: index + 1,
+      question: pair.question,
+      answer: pair.answer,
+    })),
     sessionMeta: {
       durationSec: params.durationSec,
       durationMinutes: params.durationMinutes,
@@ -690,15 +873,26 @@ export async function scoreInterview(params: {
   });
 
   const accuracyAdjusted = applyStrictAccuracyAdjustment(coverageAdjusted);
+  const topicHints = [
+    params.config.topic ?? '',
+    params.config.currentRole,
+    params.config.targetRole,
+    ...params.config.skills,
+    ...params.config.technologies,
+  ].filter((hint) => hint.trim().length > 0);
+  const evidenceAdjusted = applySessionEvidenceAdjustment(accuracyAdjusted, {
+    pairs: answerPairs,
+    topicHints,
+  });
 
-  const snippetAdjusted = applySnippetCoverageAdjustment(accuracyAdjusted, {
+  const snippetAdjusted = applySnippetCoverageAdjustment(evidenceAdjusted, {
     codeSnippetQuestionsAsked,
     codeSnippetQuestionsRequired,
   });
 
   const finalized: ScoreInterviewResult = {
     ...snippetAdjusted,
-    strengths: cleanStrengths(snippetAdjusted.strengths),
+    strengths: cleanStrengths(snippetAdjusted.strengths, snippetAdjusted.overallScore > 8),
     weaknesses: finalizeCandidateWeaknesses(snippetAdjusted),
     recommendations: cleanRecommendations(snippetAdjusted.recommendations),
   };
