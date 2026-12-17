@@ -25,6 +25,8 @@ export interface PlatformUserRow {
   verified: boolean;
   createdAt: string | null;
   lastLoginAt: string | null;
+  lastLoginCountry: string | null;
+  signupCountry: string | null;
 }
 
 export interface PlatformUserListResult {
@@ -49,6 +51,10 @@ const USER_SELECT = [
   'verified',
   'createdAt',
   'lastLoginAt',
+  'lastLoginCountry',
+  'lastLoginCountryCode',
+  'signupCountry',
+  'signupCountryCode',
 ] as const;
 
 const SCAN_BATCH = 150;
@@ -166,6 +172,8 @@ function matchesSearch(row: PlatformUserRow, search: string): boolean {
     row.targetRole || '',
     row.planTier,
     row.provider,
+    row.lastLoginCountry || '',
+    row.signupCountry || '',
   ]
     .join(' ')
     .toLowerCase();
@@ -199,7 +207,16 @@ function mapUserDoc(docSnap: DocumentSnapshot): PlatformUserRow {
     verified: data['verified'] === true,
     createdAt: serializeDate(data['createdAt']),
     lastLoginAt: serializeDate(data['lastLoginAt']),
+    lastLoginCountry: countryLabel(data['lastLoginCountry'], data['lastLoginCountryCode']),
+    signupCountry: countryLabel(data['signupCountry'], data['signupCountryCode']),
   };
+}
+
+function countryLabel(name: unknown, code: unknown): string | null {
+  const country = String(name || '').trim();
+  if (country) return country;
+  const iso = String(code || '').trim();
+  return iso || null;
 }
 
 function serializeDate(value: unknown): string | null {
