@@ -6,6 +6,7 @@
 
 import * as functions from "firebase-functions/v1";
 import type { DocumentReference, Firestore, Query } from "firebase-admin/firestore";
+import { getAuth } from "firebase-admin/auth";
 import { initializeFirebase, db, getStorageBucket } from "../config/firebase";
 import { ensureAdmin, ensureStorage } from "../utils/callable-auth";
 import { getRazorpay, isRazorpayConfigured } from "../config/razorpay";
@@ -76,6 +77,135 @@ async function deleteByInChunks(
   return total;
 }
 
+const OWNED_STORAGE_PREFIXES = [
+  "users/",
+  "resumes/",
+  "interviews/",
+  "profile-photos/",
+  "admin-avatars/",
+  "archived-transcripts/",
+];
+
+/** Pull a bucket-relative path out of a stored path or Firebase download URL. */
+function storagePathFromValue(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("gs://")) {
+    const withoutScheme = trimmed.slice("gs://".length);
+    const slash = withoutScheme.indexOf("/");
+    return slash === -1 ? null : withoutScheme.slice(slash + 1);
+  }
+
+  if (trimmed.includes("firebasestorage.googleapis.com")) {
+    const encoded = trimmed.split("/o/")[1]?.split("?")[0];
+    if (!encoded) return null;
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      return null;
+    }
+  }
+
+  const path = trimmed.split("?")[0];
+  if (OWNED_STORAGE_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+    return path;
+  }
+  return null;
+}
+
+function rememberStoragePaths(value: unknown, into: Set<string>): void {
+  if (typeof value === "string") {
+    const path = storagePathFromValue(value);
+    if (path) into.add(path);
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item) => rememberStoragePaths(item, into));
+    return;
+  }
+  if (value && typeof value === "object") {
+    Object.values(value as Record<string, unknown>).forEach((item) => rememberStoragePaths(item, into));
+  }
+}
+
+function storageBucketNames(): string[] {
+  const names = new Set<string>();
+  const add = (raw?: string) => {
+    const cleaned = (raw || "").replace(/^gs:\/\//, "").trim();
+    if (cleaned) names.add(cleaned);
+  };
+  add(getStorageBucket());
+  add(process.env.FIREBASE_STORAGE_BUCKET);
+  add(process.env.FB_STORAGE_BUCKET);
+  add(process.env.STORAGE_BUCKET);
+  const project = (
+    process.env.GCLOUD_PROJECT ||
+    process.env.GCP_PROJECT ||
+    process.env.FIREBASE_PROJECT_ID ||
+    ""
+  ).trim();
+  if (project) {
+    add(`${project}.firebasestorage.app`);
+    add(`${project}.appspot.com`);
+  }
+  return [...names];
+}
+
+async function deleteUserStorage(
+  uid: string,
+  interviewIds: string[],
+  extraPaths: Set<string>,
+): Promise<void> {
+  const storage = ensureStorage();
+  const names = storageBucketNames();
+  const buckets = names.length > 0 ? names.map((name) => storage.bucket(name)) : [storage.bucket()];
+  const prefixes = [
+    `users/${uid}/`,
+    `resumes/${uid}/`,
+    `profile-photos/${uid}/`,
+    `admin-avatars/${uid}/`,
+    `archived-transcripts/${uid}/`,
+    `interviews/${uid}/`,
+    ...interviewIds.map((id) => `interviews/${id}/`),
+  ];
+
+  const jobs: Promise<unknown>[] = [];
+  for (const bucket of buckets) {
+    for (const prefix of prefixes) {
+      jobs.push(
+        bucket.deleteFiles({ prefix, force: true }).catch((err: unknown) => {
+          logger.warn("[onUserDeleted] Storage prefix delete failed", {
+            uid,
+            bucket: bucket.name,
+            prefix,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
+      );
+    }
+    for (const path of extraPaths) {
+      jobs.push(
+        bucket.file(path).delete({ ignoreNotFound: true }).catch((err: unknown) => {
+          logger.warn("[onUserDeleted] Storage file delete failed", {
+            uid,
+            bucket: bucket.name,
+            path,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
+      );
+    }
+  }
+  await Promise.all(jobs);
+  logger.info("[onUserDeleted] Cleaned up user files from Storage", {
+    uid,
+    buckets: names,
+    prefixes: prefixes.length,
+    files: extraPaths.size,
+  });
+}
+
 export const onUserDeleted = functions
   .runWith({
     memory: "512MB",
@@ -105,6 +235,7 @@ export const onUserDeleted = functions
       }
 
       const firestore = db || ensureAdmin();
+      const storagePaths = new Set<string>();
       const trimmedEmail = email ? email.trim() : "";
       const normalizedEmail = trimmedEmail.toLowerCase();
       const emailVariants = Array.from(new Set([normalizedEmail, trimmedEmail].filter(Boolean)));
@@ -112,6 +243,8 @@ export const onUserDeleted = functions
       // 1. Delete user document and all subcollections recursively
       try {
         const userRef = firestore.collection(COLLECTIONS.USERS).doc(uid);
+        const userSnap = await userRef.get();
+        if (userSnap.exists) rememberStoragePaths(userSnap.data(), storagePaths);
         await firestore.recursiveDelete(userRef);
         logger.info("[onUserDeleted] Deleted user doc and all subcollections", { uid });
       } catch (err: any) {
@@ -135,6 +268,7 @@ export const onUserDeleted = functions
 
         for (const doc of interviewsSnap.docs) {
           interviewIds.push(doc.id);
+          rememberStoragePaths(doc.data(), storagePaths);
           await firestore.recursiveDelete(doc.ref);
         }
         logger.info("[onUserDeleted] Deleted user interviews", {
@@ -232,13 +366,23 @@ export const onUserDeleted = functions
         uid
       );
 
-      // 6. Delete top-level resumes & onboarding records
+      // 6. Delete top-level resumes, reports, and the subscription doc keyed by uid
+      const resumeDoc = await firestore.collection(COLLECTIONS.RESUMES).doc(uid).get();
+      if (resumeDoc.exists) rememberStoragePaths(resumeDoc.data(), storagePaths);
       await deleteByQuery(
         firestore,
         firestore.collection(COLLECTIONS.RESUMES).where("userId", "==", uid),
         "resumes",
         uid
       );
+      await firestore.collection(COLLECTIONS.RESUMES).doc(uid).delete();
+        await deleteByQuery(
+          firestore,
+          firestore.collection("reports").where("userId", "==", uid),
+          "reports",
+          uid
+        );
+        await firestore.collection(COLLECTIONS.SUBSCRIPTIONS).doc(uid).delete();
       try {
         await firestore.collection("onboarding").doc(uid).delete();
       } catch (err: any) {
@@ -323,21 +467,9 @@ export const onUserDeleted = functions
         });
       }
 
-      // 9. Delete Storage files (resumes, audio recordings, profile photos, interview assets)
+      // 9. Delete Storage files (resumes, profile photos, archived transcripts, interview assets)
       try {
-        const storage = ensureStorage();
-        const bucketName = getStorageBucket();
-        const bucket = bucketName ? storage.bucket(bucketName) : storage.bucket();
-        const deletePrefixes = [
-          bucket.deleteFiles({ prefix: `users/${uid}/`, force: true }),
-          bucket.deleteFiles({ prefix: `resumes/${uid}/`, force: true }),
-          bucket.deleteFiles({ prefix: `interviews/${uid}/`, force: true }),
-          ...interviewIds.map((id) =>
-            bucket.deleteFiles({ prefix: `interviews/${id}/`, force: true })
-          ),
-        ];
-        await Promise.allSettled(deletePrefixes);
-        logger.info("[onUserDeleted] Cleaned up user files from Storage", { uid });
+        await deleteUserStorage(uid, interviewIds, storagePaths);
       } catch (err: any) {
         logger.warn("[onUserDeleted] Note: Error cleaning Storage files", {
           uid,
@@ -347,4 +479,122 @@ export const onUserDeleted = functions
 
       logger.info("[onUserDeleted] Cascade deletion completed successfully", { uid });
     })
+  );
+
+/**
+ * Deleting `users/{uid}` in the console does not delete the Auth user, so the
+ * Auth trigger never runs. This path removes the rest of the account, including Storage.
+ */
+export const onUserDocumentDeleted = functions
+  .runWith({ timeoutSeconds: 300, memory: "512MB" })
+  .region("us-central1")
+  .firestore.document("users/{uid}")
+  .onDelete(
+    withTeamsAlert("onUserDocumentDeleted", async (snap, context) => {
+      const uid = String(context.params.uid || "").trim();
+      if (!uid) return;
+      const data = snap.data() as Record<string, unknown>;
+      const email = typeof data?.email === "string" ? data.email : undefined;
+      logger.info("[onUserDocumentDeleted] User document deleted — removing the rest of the account", {
+        uid,
+        email,
+      });
+      try {
+        initializeFirebase();
+      } catch (initErr: any) {
+        logger.warn("[onUserDocumentDeleted] Note on initializeFirebase:", {
+          error: initErr.message,
+        });
+      }
+      const firestore = db || ensureAdmin();
+      const storagePaths = new Set<string>();
+      rememberStoragePaths(data, storagePaths);
+      const interviewIds: string[] = [];
+
+      try {
+        const interviewsSnap = await firestore
+          .collection(COLLECTIONS.INTERVIEWS)
+          .where("userId", "==", uid)
+          .get();
+        for (const doc of interviewsSnap.docs) {
+          interviewIds.push(doc.id);
+          rememberStoragePaths(doc.data(), storagePaths);
+          await firestore.recursiveDelete(doc.ref);
+        }
+      } catch (err: any) {
+        logger.warn("[onUserDocumentDeleted] Error deleting interviews", {
+          uid,
+          error: err.message,
+        });
+      }
+
+      const resumeDoc = await firestore.collection(COLLECTIONS.RESUMES).doc(uid).get();
+      if (resumeDoc.exists) rememberStoragePaths(resumeDoc.data(), storagePaths);
+      await deleteByQuery(
+        firestore,
+        firestore.collection(COLLECTIONS.RESUMES).where("userId", "==", uid),
+        "resumes",
+        uid
+      );
+      await firestore.collection(COLLECTIONS.RESUMES).doc(uid).delete();
+      await deleteByQuery(
+        firestore,
+        firestore.collection("reports").where("userId", "==", uid),
+        "reports",
+        uid
+      );
+      await firestore.collection(COLLECTIONS.SUBSCRIPTIONS).doc(uid).delete();
+      await deleteByQuery(
+        firestore,
+        firestore.collection(COLLECTIONS.SUBSCRIPTIONS).where("userId", "==", uid),
+        "subscriptions",
+        uid
+      );
+      await deleteByQuery(
+        firestore,
+        firestore.collection(COLLECTIONS.PAYMENTS).where("userId", "==", uid),
+        "payments",
+        uid
+      );
+      await deleteByQuery(
+        firestore,
+        firestore.collection("interviewFeedback").where("userId", "==", uid),
+        "interviewFeedback",
+        uid
+      );
+      await deleteByQuery(
+        firestore,
+        firestore.collection("onboarding").where("userId", "==", uid),
+        "onboarding",
+        uid
+      );
+      await firestore.collection("onboarding").doc(uid).delete().catch(() => undefined);
+      await deleteByQuery(
+        firestore,
+        firestore.collection(COLLECTIONS.NOTIFICATIONS).where("userId", "==", uid),
+        "notifications",
+        uid
+      );
+
+      try {
+        await deleteUserStorage(uid, interviewIds, storagePaths);
+      } catch (err: any) {
+        logger.warn("[onUserDocumentDeleted] Error cleaning Storage files", {
+          uid,
+          error: err.message,
+        });
+      }
+
+      try {
+        await getAuth().deleteUser(uid);
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code;
+        if (code !== "auth/user-not-found") {
+          logger.warn("[onUserDocumentDeleted] Auth user delete failed", {
+            uid,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }),
   );

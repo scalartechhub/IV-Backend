@@ -99,10 +99,25 @@ function repairModelJson(raw: string): string {
         continue;
       }
       if (ch === "\\") {
+        const next = raw[i + 1];
+        if (!next || !"\"\\/bfnrtu".includes(next)) continue;
         out += ch;
         escape = true;
         continue;
       }
+      if (ch === "\n") {
+        out += "\\n";
+        continue;
+      }
+      if (ch === "\r") {
+        out += "\\r";
+        continue;
+      }
+      if (ch === "\t") {
+        out += "\\t";
+        continue;
+      }
+      if (ch < " ") continue;
       if (ch === '"') {
         if (/^"[A-Za-z_][\w]*"\s*:/.test(raw.slice(i))) {
           out += '", ';
@@ -114,13 +129,18 @@ function repairModelJson(raw: string): string {
       }
     } else if (ch === '"') {
       inString = true;
+    } else if (ch < " " && ch !== "\n" && ch !== "\r" && ch !== "\t") {
+      continue;
     }
     out += ch;
   }
 
-  out = out.replace(/([}\]"0-9])(\s+)(?="[A-Za-z_][\w]*"\s*:)/g, "$1,$2");
-
+  if (escape && out.endsWith("\\")) out = out.slice(0, -1);
   if (inString) out += '"';
+
+  out = out.replace(/([}\]"0-9])(\s+)(?="[A-Za-z_][\w]*"\s*:)/g, "$1,$2");
+  out = out.replace(/,?\s*"[^"\\]*"\s*:\s*$/, "");
+  out = out.replace(/,\s*([}\]])/g, "$1");
   out = out.replace(/,\s*$/, "");
   const stack: string[] = [];
   let scanString = false;
@@ -162,6 +182,15 @@ export const parseModelJson = <T>(text: string): T => {
   const sliced = extractFirstJsonSlice(raw);
   if (sliced && !attempts.includes(sliced)) {
     attempts.push(sliced);
+  }
+  const cleaned = stripJsonCodeFences(raw);
+  const startObj = cleaned.indexOf("{");
+  const startArr = cleaned.indexOf("[");
+  const start =
+    startObj === -1 ? startArr : startArr === -1 ? startObj : Math.min(startObj, startArr);
+  if (start >= 0) {
+    const tail = cleaned.slice(start);
+    if (!attempts.includes(tail)) attempts.push(tail);
   }
   for (const candidate of [...attempts]) {
     const repaired = repairModelJson(candidate);

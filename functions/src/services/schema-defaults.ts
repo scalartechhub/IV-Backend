@@ -4,7 +4,6 @@
 
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import type {
-  UserGamification,
   UserProfile,
   UserReadiness,
 } from '../interfaces/user.interface';
@@ -12,17 +11,9 @@ import { SKILL_IDS, DEFAULT_SKILL_SCORE } from '../library/skills';
 import { skillRef, userRef } from '../utils/firestore-refs';
 
 /**
- * Legacy (pre-v2) user docs are created by the auth module without the
- * gamification / readiness / profile blocks that v2 endpoints rely on —
- * backfill sane defaults so consumers never hit `undefined.field`.
+ * Legacy user docs may be missing readiness / profile blocks that interview
+ * completion reads — backfill those only. XP and streak are not written.
  */
-const DEFAULT_GAMIFICATION: UserGamification = {
-  level: 1,
-  levelName: 'Candidate',
-  currentXP: 0,
-  xpToNextLevel: 500,
-};
-
 const DEFAULT_READINESS: Omit<UserReadiness, 'lastComputedAt'> = {
   score: 0,
   deltaWeek: 0,
@@ -55,8 +46,7 @@ function backfillNestedDefaults(
 }
 
 /**
- * Ensure users/{uid}.stats, .gamification, .readiness, .profile, and default
- * skill docs exist.
+ * Ensure users/{uid}.stats, .readiness, .profile, and default skill docs exist.
  */
 export async function ensureUserDefaults(
   db: Firestore,
@@ -100,12 +90,6 @@ export async function ensureUserDefaults(
     }
   }
 
-  backfillNestedDefaults(
-    updates,
-    'gamification',
-    data.gamification as unknown as Record<string, unknown> | undefined,
-    DEFAULT_GAMIFICATION as unknown as Record<string, unknown>,
-  );
   backfillNestedDefaults(
     updates,
     'profile',

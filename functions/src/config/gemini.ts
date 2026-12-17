@@ -110,7 +110,8 @@ export const geminiModel = {
             topP: 0.95,
             topK: 40,
             maxOutputTokens,
-            responseMimeType: "application/json", 
+            responseMimeType: "application/json",
+            ...(/gemini-2\./i.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
           },
         });
 
@@ -122,7 +123,7 @@ export const geminiModel = {
 
         return parseModelJson<T>(rawText);
       } catch (error) {
-        if (error instanceof AppError) throw error;
+        if (error instanceof AppError && error.statusCode !== 502) throw error;
         lastError = error instanceof Error ? error : new Error(String(error));
         logger.warn(
           `[geminiService] Model ${model} failed, trying next fallback`,

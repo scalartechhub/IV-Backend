@@ -7,7 +7,7 @@ import { bootstrapApplication } from "./bootstrap";
 // ============================================================================
 // ACTIVE TRIGGERS & SCHEDULED FUNCTIONS
 // ============================================================================
-export { onUserDeleted } from "./triggers/on-user-deleted";
+export { onUserDeleted, onUserDocumentDeleted } from "./triggers/on-user-deleted";
 export { checkExpiredSubscriptions } from "./scheduled/check-expired-subscriptions";
 export { computeCareerProgress } from "./scheduled/compute-career-progress";
 export { resetWeeklyDeltas } from "./scheduled/reset-weekly-deltas";

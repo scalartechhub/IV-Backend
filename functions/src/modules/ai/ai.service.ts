@@ -67,9 +67,20 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
   });
 };
 
-/** Gemini 2.x thinking models accept thinkingConfig; older models reject it. */
-const supportsThinkingConfig = (model: string): boolean =>
-  /gemini-2\./i.test(model);
+/** Gemini 2.x thinking models accept a budget. Gemini 3 Flash/Lite need a level, and thinking eats the JSON. */
+const thinkingConfigFor = (
+  model: string,
+): { thinkingConfig?: { thinkingBudget: number } } => {
+  if (/gemini-2\.5-(flash|lite)|gemini-2\.0-|gemini-2\./i.test(model)) {
+    return { thinkingConfig: { thinkingBudget: 0 } };
+  }
+  return {};
+};
+
+const isGemini3FlashFamily = (model: string): boolean =>
+  /gemini-3(?:\.\d+)?-(?:flash|lite)/i.test(model);
+
+const STABLE_JSON_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"] as const;
 
 export type GenerateJSONOptions = {
   maxOutputTokens?: number;
@@ -83,7 +94,7 @@ const resolveGenerateJSONOptions = (
     return { maxOutputTokens: options, temperature: 0.3 };
   }
   return {
-    maxOutputTokens: options?.maxOutputTokens ?? 4096,
+    maxOutputTokens: options?.maxOutputTokens ?? 8192,
     temperature: options?.temperature ?? 0.3,
   };
 };
@@ -96,8 +107,13 @@ export class AIService {
     const { maxOutputTokens, temperature } = resolveGenerateJSONOptions(options);
     const trimmedPrompt = trimPrompt(prompt);
     let lastError: unknown;
-    const fallbackModels = getGeminiFallbackModels();
+    const configured = getGeminiFallbackModels().filter((model) => !isGemini3FlashFamily(model));
+    const fallbackModels = configured.length > 0 ? [...configured] : [...STABLE_JSON_MODELS];
+    for (const stable of STABLE_JSON_MODELS) {
+      if (!fallbackModels.includes(stable)) fallbackModels.push(stable);
+    }
     const primaryModel = fallbackModels[0];
+    let maxTokens = maxOutputTokens;
 
     for (const model of fallbackModels) {
       for (let attempt = 1; attempt <= MAX_ATTEMPTS_PER_MODEL; attempt++) {
@@ -112,12 +128,9 @@ export class AIService {
               config: {
                 responseMimeType: "application/json",
                 temperature,
-                maxOutputTokens,
-                // Gemini 2.5+ thinking tokens count against maxOutputTokens and
-                // routinely truncate JSON mid-object. Disable for structured output.
-                ...(supportsThinkingConfig(model)
-                  ? { thinkingConfig: { thinkingBudget: 0 } }
-                  : {}),
+                maxOutputTokens: maxTokens,
+                // Thinking tokens count against maxOutputTokens and cut JSON off mid-string.
+                ...thinkingConfigFor(model),
               },
             }),
             GEMINI_REQUEST_TIMEOUT_MS
@@ -134,17 +147,6 @@ export class AIService {
             throw new AppError(502, "AI returned an empty response. Please try again.");
           }
 
-          if (finishReason === "MAX_TOKENS") {
-            console.warn(
-              `[Gemini] Model "${model}" hit maxOutputTokens (${maxOutputTokens}); response truncated.\n` +
-              `  HOW TO FIX: Increase maxOutputTokens for this call, or keep thinkingBudget at 0.`
-            );
-            throw new AppError(
-              502,
-              "AI response was truncated. Please try again."
-            );
-          }
-
           const elapsedMs = Date.now() - startedAt;
           if (model !== primaryModel) {
             logger.info(`[AIService] succeeded with fallback model ${model}`, { elapsedMs });
@@ -152,7 +154,12 @@ export class AIService {
             logger.debug(`[AIService] ${model} completed`, { elapsedMs });
           }
 
-          return safeJsonParse<T>(text);
+          const parsed = safeJsonParse<T>(text);
+          if (finishReason === "MAX_TOKENS" && attempt < MAX_ATTEMPTS_PER_MODEL && maxTokens < 16384) {
+            maxTokens = Math.min(maxTokens * 2, 16384);
+            throw new AppError(502, "AI response was truncated. Please try again.");
+          }
+          return parsed;
         } catch (error) {
           lastError = error;
 
@@ -207,6 +214,10 @@ export class AIService {
             `[AIService] ${model} attempt ${attempt}/${MAX_ATTEMPTS_PER_MODEL} failed`,
             error instanceof Error ? error.message : error
           );
+
+          if (error instanceof AppError && error.statusCode === 502 && maxTokens < 16384) {
+            maxTokens = Math.min(maxTokens * 2, 16384);
+          }
 
           if (!retryable) {
             console.error(

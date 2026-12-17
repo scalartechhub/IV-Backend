@@ -38,7 +38,10 @@ export interface UserOnboardingSnapshot {
   updatedAt?: Timestamp | string;
 }
 
-/** Nested gamification block on users/{uid} */
+/**
+ * Older accounts may still have users/{uid}.gamification.
+ * New accounts do not write this block.
+ */
 export interface UserGamification {
   level: number;
   levelName: string;
@@ -135,7 +138,8 @@ export interface UserDoc {
   createdAt: Timestamp;
   lastLoginAt: Timestamp;
   profile: UserProfile;
-  gamification: UserGamification;
+  /** Present only on accounts created before XP was removed. */
+  gamification?: UserGamification;
   readiness: UserReadiness;
   preferences: UserPreferences;
   subscription: UserSubscription;

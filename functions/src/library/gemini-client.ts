@@ -125,6 +125,32 @@ export function getFallbackModels(): string[] {
   return [];
 }
 
+const MAX_JSON_OUTPUT_TOKENS = 16384;
+
+interface GeneratedContent {
+  text?: string;
+  candidates?: Array<{
+    finishReason?: string;
+    content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+  }>;
+}
+
+/** Prefer answer text. Thought parts are not JSON and make parse fail with 502. */
+function readGeneratedText(result: GeneratedContent): string {
+  const parts = result.candidates?.[0]?.content?.parts ?? [];
+  const fromParts = parts
+    .filter((part) => part.text && part.thought !== true)
+    .map((part) => part.text ?? '')
+    .join('')
+    .trim();
+  if (fromParts) return fromParts;
+  try {
+    return (result.text ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Generate structured JSON from a system + user prompt pair.
  * Gemini 3 Flash/Lite are not used here. Those models return 503 under demand, including the
@@ -159,14 +185,22 @@ export async function generateJson<T>(params: {
   let lastErr: unknown = null;
 
   for (const model of models) {
+    let tokenBudget = Math.min(
+      Math.max(params.maxOutputTokens ?? 8192, 1024),
+      MAX_JSON_OUTPUT_TOKENS,
+    );
+    for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const result = await getClient().models.generateContent({
         model,
-        contents: params.userPrompt,
+        contents:
+          attempt === 0
+            ? params.userPrompt
+            : `${params.userPrompt}\n\nReturn one complete JSON value and nothing else.`,
         config: {
           systemInstruction: params.systemInstruction,
-          temperature: params.temperature ?? 0.2,
-          maxOutputTokens: params.maxOutputTokens ?? 4096,
+          temperature: attempt === 0 ? (params.temperature ?? 0.2) : 0,
+          maxOutputTokens: tokenBudget,
           responseMimeType: 'application/json',
           // One attempt. The SDK otherwise waits on Retry-After before our fallback can run.
           httpOptions: { retryOptions: { attempts: 1 } },
@@ -175,22 +209,38 @@ export async function generateJson<T>(params: {
         },
       });
 
-      const raw = (result.text ?? '').trim();
+      const raw = readGeneratedText(result);
+      const finishReason = String(result.candidates?.[0]?.finishReason ?? '');
       if (!raw) {
         throw new AppError(502, 'AI returned an empty response. Please try again.');
       }
 
-      return parseModelJson<T>(raw);
+      const parsed = parseModelJson<T>(raw);
+      if (finishReason === 'MAX_TOKENS' && attempt === 0 && tokenBudget < MAX_JSON_OUTPUT_TOKENS) {
+        tokenBudget = Math.min(tokenBudget * 2, MAX_JSON_OUTPUT_TOKENS);
+        console.warn(
+          `[gemini-client] Model "${model}" truncated JSON at ${tokenBudget / 2} tokens, retrying with ${tokenBudget}.`,
+        );
+        continue;
+      }
+      return parsed;
     } catch (err: any) {
       lastErr = err;
       const msg = String(err?.message || err);
 
       if (err instanceof AppError) {
+        if (err.statusCode === 502 && attempt === 0) {
+          tokenBudget = Math.min(Math.max(tokenBudget * 2, 8192), MAX_JSON_OUTPUT_TOKENS);
+          console.warn(
+            `[gemini-client] Model "${model}" returned unreadable JSON, retrying with a larger limit...`,
+          );
+          continue;
+        }
         if (err.statusCode === 502 && model !== models[models.length - 1]) {
           console.warn(
             `[gemini-client] Model "${model}" returned unreadable JSON, retrying with fallback model...`,
           );
-          continue;
+          break;
         }
         throw err;
       }
@@ -222,7 +272,7 @@ export async function generateJson<T>(params: {
         console.warn(
           `[gemini-client] Model "${model}" returned invalid JSON, retrying with fallback model...`,
         );
-        continue;
+        break;
       }
 
       if (isParseError) {
@@ -242,7 +292,7 @@ export async function generateJson<T>(params: {
         console.warn(
           `[gemini-client] Model "${model}" is no longer available (404), retrying with fallback model...`,
         );
-        continue;
+        break;
       }
 
       const isCreditsDepleted =
@@ -278,7 +328,7 @@ export async function generateJson<T>(params: {
         console.warn(
           `[gemini-client] Model "${model}" failed (${msg.slice(0, 120)}), retrying with fallback model...`,
         );
-        continue;
+        break;
       }
 
       if (isTransientOrRetryable) {
@@ -292,6 +342,7 @@ export async function generateJson<T>(params: {
         502,
         'Failed to generate AI response. Please try again.',
       );
+    }
     }
   }
 
