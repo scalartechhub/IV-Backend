@@ -15,6 +15,7 @@ export interface AdminInterviewListInput {
   userId?: string;
   interviewLinkId?: string;
   audience?: string;
+  creatorId?: string;
 }
 
 export interface AdminInterviewListResult {
@@ -56,13 +57,23 @@ export async function listAdminInterviews(
 ): Promise<AdminInterviewListResult> {
   const actor = await resolveAdminActor(input.actorUid);
   const audience = actor.role === 'staff' ? 'all' : normalizeAudience(input.audience);
-  const scope = actor.role === 'super_admin'
+  const creatorId = await resolveVisibleCreator(actor, input.creatorId);
+  if (input.creatorId?.trim() && !creatorId) {
+    return { interviews: [], nextCursor: null, total: 0 };
+  }
+  let scope = actor.role === 'super_admin'
     ? (audience === 'all' ? null : await loadSuperAdminAudienceScope(actor.uid, audience))
     : await loadAdminInterviewScope(
       actor.uid,
       actor.role === 'company' || actor.role === 'employer' ? actor.companyId : null,
       audience,
     );
+  if (creatorId) {
+    if (!scope) {
+      scope = await loadAdminInterviewScope(creatorId, null, 'all');
+    }
+    scope = { ...scope, creatorUid: creatorId };
+  }
 
   const pageSize = clampPageSize(input.pageSize);
   const direction = (input.sort || 'recent') === 'oldest' ? 'asc' : 'desc';
@@ -91,6 +102,16 @@ export async function listAdminInterviews(
   // Fast path for non-search source-filtered queries when composite index isn't deployed yet
   // or when scoped to an admin: single-field equality on interviewOrigin needs no composite index.
   if (!search && !userId && originFilter !== 'ALL') {
+    if (scope) {
+      return queryByOriginInMemory({
+        pageSize,
+        direction,
+        statusFilter,
+        originFilter,
+        cursor,
+        scope,
+      });
+    }
     try {
       return await queryPage({
         pageSize,
@@ -171,9 +192,7 @@ async function queryPage(args: {
   if (userId) {
     q = q.where('userId', '==', userId);
   }
-  if (statusFilter !== 'ALL') {
-    q = q.where('status', '==', statusFilter);
-  }
+  q = applyStatusQuery(q, statusFilter);
   // Prefer durable interviewOrigin for source filters (new sessions). Legacy docs without
   // the field are still classified in-memory when this equality is not applied.
   if (originFilter !== 'ALL') {
@@ -191,10 +210,14 @@ async function queryPage(args: {
     q = q.startAfter(cursorSnap);
   }
 
-  const snap = await q.get();
+  const [snap, total] = await Promise.all([
+    q.get(),
+    countVisibleInterviews({ statusFilter, originFilter, userId }),
+  ]);
   const rows = snap.docs
     .map(toInterview)
     .filter(row => row.isDeleted !== true)
+    .filter(row => statusMatches(row.status, statusFilter))
     // Defensive in-memory origin check if index returned unexpected rows
     .filter(row => originFilter === 'ALL' || resolveOrigin(row) === originFilter)
     .filter(row => !scope || matchesAdminScope(row, scope));
@@ -206,7 +229,7 @@ async function queryPage(args: {
   return {
     interviews: await attachCandidatePhotos(page.map(serializeInterview)),
     nextCursor,
-    total: null,
+    total,
   };
 }
 
@@ -232,7 +255,7 @@ async function queryByOriginInMemory(args: {
   const rows = snap.docs
     .map(toInterview)
     .filter((row) => row.isDeleted !== true)
-    .filter((row) => statusFilter === 'ALL' || String(row.status || '').toLowerCase() === statusFilter)
+    .filter((row) => statusMatches(row.status, statusFilter))
     .filter((row) => !scope || matchesAdminScope(row, scope))
     .sort((a, b) => {
       const ta = toMillis(a.createdAt);
@@ -248,8 +271,26 @@ async function queryByOriginInMemory(args: {
   return {
     interviews: await attachCandidatePhotos(page.map(serializeInterview)),
     nextCursor,
-    total: null,
+    total: rows.length,
   };
+}
+
+async function countVisibleInterviews(args: {
+  statusFilter: string;
+  originFilter: InterviewOriginFilter;
+  userId: string;
+}): Promise<number | null> {
+  try {
+    let q: Query = db.collection('interviews');
+    if (args.userId) q = q.where('userId', '==', args.userId);
+    q = applyStatusQuery(q, args.statusFilter);
+    if (args.originFilter !== 'ALL') q = q.where('interviewOrigin', '==', args.originFilter);
+    const snap = await q.count().get();
+    return snap.data().count;
+  } catch (err) {
+    if (!isRetryableQueryError(err)) return null;
+    return null;
+  }
 }
 
 function toMillis(value: unknown): number {
@@ -335,7 +376,7 @@ async function scanForSearch(args: {
       let q: Query = db.collection('interviews');
       if (withWhere) {
         if (userId) q = q.where('userId', '==', userId);
-        if (statusFilter !== 'ALL') q = q.where('status', '==', statusFilter);
+        q = applyStatusQuery(q, statusFilter);
         if (pushOriginToQuery && originFilter !== 'ALL') {
           q = q.where('interviewOrigin', '==', originFilter);
         }
@@ -399,6 +440,7 @@ type CreatorAudience = 'all' | 'mine' | 'staff' | 'admins';
 interface AdminInterviewScope {
   adminUid: string;
   audience: CreatorAudience;
+  creatorUid?: string | null;
   staffUids: Set<string>;
   linkIds: Set<string>;
   linkOwnerById: Map<string, string>;
@@ -556,6 +598,7 @@ function matchesAdminScope(row: InterviewRow, scope: AdminInterviewScope): boole
     owner = scope.emailOwnerById.get(email) || '';
   }
   if (!matched) return false;
+  if (scope.creatorUid && owner !== scope.creatorUid) return false;
   if (scope.audience === 'all') return true;
   if (scope.audience === 'mine') return owner === scope.adminUid;
   if (scope.audience === 'staff') return scope.staffUids.has(owner);
@@ -569,13 +612,41 @@ function normalizeAudience(value?: string): CreatorAudience {
 
 function clampPageSize(value: number): number {
   if (!Number.isFinite(value)) return 10;
-  return Math.min(50, Math.max(1, Math.floor(value)));
+  return Math.min(50, Math.max(10, Math.floor(value)));
 }
 
-function normalizeStatus(status?: string): string {
-  const value = (status || 'ALL').trim();
-  if (!value || value.toUpperCase() === 'ALL') return 'ALL';
-  return value.toLowerCase();
+const VISIBLE_STATUSES = ['in_progress', 'completed'] as const;
+
+function normalizeStatus(status?: string): 'ALL' | 'in_progress' | 'completed' {
+  const value = (status || 'ALL').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (value === 'in_progress' || value === 'inprogress') return 'in_progress';
+  if (value === 'completed') return 'completed';
+  return 'ALL';
+}
+
+function statusMatches(status: unknown, filter: string): boolean {
+  const wanted = normalizeStatus(filter);
+  const value = String(status || '').trim().toLowerCase();
+  if (wanted === 'ALL') return value === 'in_progress' || value === 'completed';
+  return value === wanted;
+}
+
+function applyStatusQuery(q: Query, filter: string): Query {
+  const wanted = normalizeStatus(filter);
+  if (wanted === 'ALL') return q.where('status', 'in', [...VISIBLE_STATUSES]);
+  return q.where('status', '==', wanted);
+}
+
+async function resolveVisibleCreator(actor: { uid: string; role: string; companyId: string | null }, raw?: string): Promise<string | null> {
+  const creatorId = raw?.trim() || '';
+  if (!creatorId || actor.role === 'staff') return null;
+  if (creatorId === actor.uid) return creatorId;
+  const snap = await db.collection('admin').doc(creatorId).get();
+  if (!snap.exists) return null;
+  if (actor.role === 'super_admin') return creatorId;
+  const companyId = String(snap.data()?.['companyId'] || '').trim();
+  if (actor.companyId && companyId === actor.companyId) return creatorId;
+  return null;
 }
 
 function normalizeOrigin(origin?: string): InterviewOriginFilter {
@@ -593,7 +664,7 @@ function matchesFilters(
   filters: { search: string; statusFilter: string; originFilter: InterviewOriginFilter },
 ): boolean {
   if (row.isDeleted === true) return false;
-  if (filters.statusFilter !== 'ALL' && String(row.status || '').toLowerCase() !== filters.statusFilter) {
+  if (!statusMatches(row.status, filters.statusFilter)) {
     return false;
   }
   if (filters.originFilter !== 'ALL' && resolveOrigin(row) !== filters.originFilter) {

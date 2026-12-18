@@ -135,9 +135,6 @@ export async function createAdminAccount(
   if (!input.password || input.password.length < 6) {
     throw new AppError(400, 'Password must be at least 6 characters.');
   }
-  if (!displayName) {
-    throw new AppError(400, 'Display name is required.');
-  }
 
   let resolvedCompanyId: string | null = null;
   let resolvedCompanyName: string | null = null;
@@ -160,12 +157,19 @@ export async function createAdminAccount(
     resolvedCompanyName = String(companyData['name'] || '').trim() || null;
   }
 
+  const storedDisplayName = role === 'employer' ? (resolvedCompanyName || '') : displayName;
+  if (!storedDisplayName) {
+    throw new AppError(400, role === 'employer'
+      ? 'Company name is required for an employer account.'
+      : 'Display name is required.');
+  }
+
   let uid: string;
   try {
     const userRecord = await auth.createUser({
       email,
       password: input.password,
-      displayName,
+      displayName: storedDisplayName,
     });
     uid = userRecord.uid;
   } catch (err: unknown) {
@@ -185,7 +189,7 @@ export async function createAdminAccount(
   const docPayload = {
     uid,
     email,
-    displayName,
+    displayName: storedDisplayName,
     role,
     companyId: resolvedCompanyId,
     companyName: resolvedCompanyName,
@@ -209,7 +213,7 @@ export async function createAdminAccount(
   return {
     uid,
     email,
-    displayName,
+    displayName: storedDisplayName,
     role,
     companyId: resolvedCompanyId,
     companyName: resolvedCompanyName,

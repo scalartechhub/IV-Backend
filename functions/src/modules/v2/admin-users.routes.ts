@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../middleware/async.middleware';
 import { sendCreated, sendSuccess } from '../../shared/responses';
 import { createAdminAccount, deleteAdminAccount } from './admin-accounts.service';
+import { listAdminCandidates } from './admin-candidates.service';
 import { listAdminInterviews } from './admin-interviews.service';
 import { listPlatformUsers } from './admin-platform-users.service';
 
@@ -52,6 +53,25 @@ router.get(
 );
 
 router.get(
+  '/candidates',
+  asyncHandler(async (req, res) => {
+    const pageSize = Number(req.query.pageSize ?? 10);
+    const result = await listAdminCandidates({
+      actorUid: req.user!.uid,
+      pageSize: Number.isFinite(pageSize) ? pageSize : 10,
+      cursor: typeof req.query.cursor === 'string' ? req.query.cursor : null,
+      search: typeof req.query.search === 'string' ? req.query.search : '',
+      status: typeof req.query.status === 'string' ? req.query.status : 'ALL',
+      owner: typeof req.query.owner === 'string' ? req.query.owner : 'all',
+      audience: typeof req.query.audience === 'string' ? req.query.audience : 'all',
+      creatorId: typeof req.query.creatorId === 'string' ? req.query.creatorId : '',
+      sort: typeof req.query.sort === 'string' ? req.query.sort : 'invited:desc',
+    });
+    sendSuccess(res, result, 'Candidates page loaded');
+  }),
+);
+
+router.get(
   '/interviews',
   asyncHandler(async (req, res) => {
     const pageSize = Number(req.query.pageSize ?? 10);
@@ -66,6 +86,7 @@ router.get(
       userId: typeof req.query.userId === 'string' ? req.query.userId : '',
       interviewLinkId: typeof req.query.interviewLinkId === 'string' ? req.query.interviewLinkId : '',
       audience: typeof req.query.audience === 'string' ? req.query.audience : 'all',
+      creatorId: typeof req.query.creatorId === 'string' ? req.query.creatorId : '',
     });
     sendSuccess(res, result, 'Interviews page loaded');
   }),
