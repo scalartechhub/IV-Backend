@@ -60,7 +60,7 @@ export async function listAdminInterviews(
     ? (audience === 'all' ? null : await loadSuperAdminAudienceScope(actor.uid, audience))
     : await loadAdminInterviewScope(
       actor.uid,
-      actor.role === 'company' ? actor.companyId : null,
+      actor.role === 'company' || actor.role === 'employer' ? actor.companyId : null,
       audience,
     );
 

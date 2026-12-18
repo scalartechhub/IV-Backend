@@ -2,7 +2,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { auth, db } from '../../config/firebase';
 import { AppError } from '../../shared/utils';
 
-export type AdminRole = 'super_admin' | 'company' | 'staff';
+export type AdminRole = 'super_admin' | 'employer' | 'company' | 'staff';
 
 export interface AdminActor {
   uid: string;
@@ -39,7 +39,9 @@ const BOOTSTRAP_SUPER_ADMINS = new Set([
 export function normalizeAdminRole(raw: unknown): AdminRole {
   const val = String(raw || '').trim().toLowerCase();
   if (val === 'super_admin' || val === 'superadmin') return 'super_admin';
+  if (val === 'employer') return 'employer';
   if (val === 'company') return 'company';
+  if (val === 'staff' || val === 'admin') return 'staff';
   return 'staff';
 }
 
@@ -71,7 +73,13 @@ export async function resolveAdminActor(uid: string): Promise<AdminActor> {
   }
 
   const claimRole = authUser?.customClaims?.['role'];
-  if (claimRole === 'super_admin' || claimRole === 'company' || claimRole === 'staff' || claimRole === 'admin') {
+  if (
+    claimRole === 'super_admin' ||
+    claimRole === 'employer' ||
+    claimRole === 'company' ||
+    claimRole === 'staff' ||
+    claimRole === 'admin'
+  ) {
     const role = normalizeAdminRole(claimRole);
     const companyId = role === 'super_admin'
       ? null
@@ -98,7 +106,7 @@ export async function createAdminAccount(
 ): Promise<AdminAccountRecord> {
   const actor = await resolveAdminActor(actorUid);
   if (actor.role === 'staff') {
-    throw new AppError(403, 'Staff accounts cannot create portal users.');
+    throw new AppError(403, 'HR accounts cannot create portal users.');
   }
 
   const email = input.email.trim().toLowerCase();
@@ -106,10 +114,20 @@ export async function createAdminAccount(
   const requestedRole = normalizeAdminRole(input.role);
 
   if (actor.role === 'company' && requestedRole !== 'staff') {
-    throw new AppError(403, 'Company admins can only create staff accounts.');
+    throw new AppError(403, 'Admins can only create HR accounts.');
+  }
+  if (actor.role === 'employer' && requestedRole !== 'company' && requestedRole !== 'staff') {
+    throw new AppError(403, 'Employers can only create Admin and HR accounts.');
   }
 
-  const role: AdminRole = actor.role === 'company' ? 'staff' : requestedRole;
+  const role: AdminRole =
+    actor.role === 'company'
+      ? 'staff'
+      : actor.role === 'employer'
+        ? requestedRole === 'company'
+          ? 'company'
+          : 'staff'
+        : requestedRole;
 
   if (!email || !email.includes('@')) {
     throw new AppError(400, 'A valid email address is required.');
@@ -125,7 +143,7 @@ export async function createAdminAccount(
   let resolvedCompanyName: string | null = null;
 
   if (role !== 'super_admin') {
-    const targetCompanyId = actor.role === 'company'
+    const targetCompanyId = actor.role === 'company' || actor.role === 'employer'
       ? (actor.companyId || '').trim()
       : String(input.companyId || '').trim();
 
@@ -180,7 +198,7 @@ export async function createAdminAccount(
 
   await db.collection(ADMIN_COLLECTION).doc(uid).set(docPayload);
 
-  if (role === 'company' && resolvedCompanyId) {
+  if ((role === 'company' || role === 'employer') && resolvedCompanyId) {
     const companyRef = db.collection(COMPANIES_COLLECTION).doc(resolvedCompanyId);
     const companySnap = await companyRef.get();
     if (companySnap.exists && !companySnap.data()?.['ownerUid']) {
