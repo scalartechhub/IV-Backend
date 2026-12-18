@@ -93,10 +93,10 @@ function buildPayload(
   const timestamp = new Date().toISOString();
 
   const extraFields = opts.extras
-    ? Object.entries(opts.extras).map(([name, value]) => ({
+      ? Object.entries(opts.extras).map(([name, value]) => ({
         name,
-        value: `\`${value}\``,
-        inline: true,
+        value: value.includes('\n') ? value : `\`${value}\``,
+        inline: !value.includes('\n') && value.length < 80,
       }))
     : [];
 

@@ -39,7 +39,10 @@ import {
   requiredSnippetQuestionCount,
   type CodeSnippetPayload,
 } from '../../library/code-snippet';
-import { settleInterviewWhenTimeExpires } from '../../services/interview.service';
+import {
+  scheduleInterviewClose,
+  settleInterviewWhenTimeExpires,
+} from '../../services/interview.service';
 import {
   appendAssistantTurn,
   appendCandidateTurn,
@@ -421,6 +424,9 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
           }
           liveSocketCounts.delete(settleId);
           if (!settleUid || expiryAlreadyScheduled || timer === 'terminal') return;
+          void scheduleInterviewClose(settleUid, settleId).catch((error) => {
+            logger.error('[v2-live-interview] close schedule failed', error);
+          });
           const remainingSec =
             timer && typeof timer === 'object'
               ? timer.remainingSeconds

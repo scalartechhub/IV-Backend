@@ -9,6 +9,7 @@ import { bootstrapApplication } from "./bootstrap";
 // ============================================================================
 export { onUserDeleted, onUserDocumentDeleted } from "./triggers/on-user-deleted";
 export { checkExpiredSubscriptions } from "./scheduled/check-expired-subscriptions";
+export { autoCompleteStaleInterviews } from "./scheduled/auto-complete-stale-interviews";
 export { computeCareerProgress } from "./scheduled/compute-career-progress";
 export { resetWeeklyDeltas } from "./scheduled/reset-weekly-deltas";
 export { ogPreview } from "./og-preview";

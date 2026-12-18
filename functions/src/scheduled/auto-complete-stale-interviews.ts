@@ -1,16 +1,30 @@
 /**
- * Helper for auto-completing interviews that are still stuck in `in_progress`
- * after their configured duration (+ 5-minute grace buffer) has elapsed.
- * Invoked by the combined `checkExpiredSubscriptions` scheduled function.
+ * Completes interviews still `in_progress` once the allotted time has passed,
+ * including sessions whose page was closed (`autoSettleAt`).
+ * Own schedule — not the Razorpay subscription job.
  */
 
+import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { bootstrapApplication } from '../bootstrap';
 import { ensureAdmin } from '../utils/callable-auth';
 import { settleInterviewWhenTimeExpires } from '../services/interview.service';
+import { withTeamsAlert } from '../shared/with-teams-alert';
 import { logger } from '../shared/logger';
 
+export const autoCompleteStaleInterviews = onSchedule(
+  {
+    schedule: 'every 30 minutes',
+    timeZone: 'UTC',
+    region: 'us-central1',
+    memory: '1GiB',
+    timeoutSeconds: 300,
+  },
+  withTeamsAlert('autoCompleteStaleInterviews', async () => {
+    await runAutoCompleteStaleInterviews();
+  }),
+);
+
 const DEFAULT_DURATION_MINUTES = 30;
-const GRACE_BUFFER_MS = 5 * 60 * 1000;
 const MAX_PER_RUN = 25;
 
 let bootstrapped = false;
@@ -39,7 +53,15 @@ export async function runAutoCompleteStaleInterviews(): Promise<void> {
   const snap = await db
     .collection('interviews')
     .where('status', 'in', ['in_progress', 'in-progress'])
-    .select('userId', 'startedAt', 'createdAt', 'config', 'liveElapsedSec', 'durationSec')
+    .select(
+      'userId',
+      'startedAt',
+      'createdAt',
+      'config',
+      'liveElapsedSec',
+      'durationSec',
+      'autoSettleAt',
+    )
     .limit(100)
     .get();
 
@@ -52,6 +74,9 @@ export async function runAutoCompleteStaleInterviews(): Promise<void> {
     const userId = typeof data['userId'] === 'string' ? data['userId'].trim() : '';
     if (!userId) return false;
 
+    const autoSettleMs = toMillis(data['autoSettleAt']);
+    if (autoSettleMs != null && nowMs >= autoSettleMs) return true;
+
     const startMs = toMillis(data['startedAt']) ?? toMillis(data['createdAt']);
     if (!startMs) return false;
 
@@ -60,7 +85,7 @@ export async function runAutoCompleteStaleInterviews(): Promise<void> {
         ? Number(data['config']['durationMinutes'])
         : DEFAULT_DURATION_MINUTES;
 
-    return nowMs >= startMs + durationMinutes * 60 * 1000 + GRACE_BUFFER_MS;
+    return nowMs >= startMs + durationMinutes * 60 * 1000;
   });
 
   if (expiredDocs.length === 0) {

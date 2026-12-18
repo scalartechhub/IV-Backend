@@ -446,6 +446,9 @@ export const errorMiddleware = (
           "Status Code": String(statusCode),
           "Category": category,
           "Error Details": truncate(cleanMessage, 300),
+          ...(error instanceof AppError && error.detail
+            ? { "Why it failed": truncate(error.detail, 900) }
+            : {}),
           ...(howToFix ? { "HOW TO FIX": truncate(howToFix, 250) } : {}),
           "User Agent": req.headers["user-agent"] ?? "unknown",
         },

@@ -74,6 +74,37 @@ function geminiErrorText(err: unknown): string {
   return String(err ?? '');
 }
 
+function shortGeminiReason(status: number, message: string): string {
+  const clean = message.replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[key]').replace(/\s+/g, ' ').trim();
+  const embedded = clean.match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/);
+  const text = (embedded?.[1] || clean).replace(/\\n/g, ' ').slice(0, 180);
+  const codeFromBody = Number(clean.match(/"code"\s*:\s*(\d+)/)?.[1] || 0);
+  const code = status || codeFromBody;
+  const lower = `${clean} ${text}`.toLowerCase();
+  if (code === 402 || /prepayment|credits are depleted|credit balance|insufficient credit|billing/.test(lower)) {
+    return `402 credits depleted — ${text}`;
+  }
+  if (code === 404 || /not_found|no longer available|is not found/.test(lower)) {
+    return `404 model not found — ${text}`;
+  }
+  if (code === 429 || /resource_exhausted|quota/.test(lower)) {
+    return `429 quota — ${text}`;
+  }
+  if (code === 401 || /unauthenticated|api_key_invalid|invalid authentication credentials/.test(lower)) {
+    return `401 invalid API key — ${text}`;
+  }
+  if (code === 503 || code === 500 || code === 504 || /unavailable|high demand|overloaded/.test(lower)) {
+    return `${code || 503} unavailable — ${text}`;
+  }
+  return code ? `${code} — ${text}` : text.slice(0, 180);
+}
+
+function geminiAppError(statusCode: number, message: string, attempts: string[]): AppError {
+  const error = new AppError(statusCode, message);
+  if (attempts.length) error.detail = attempts.join('\n');
+  return error;
+}
+
 /** Models that just returned 429 are skipped so the next request does not wait on them. */
 const quotaCooldownUntil = new Map<string, number>();
 const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
@@ -193,6 +224,7 @@ export async function generateJson<T>(params: {
   const models = readyModels.length > 0 ? readyModels : [...STABLE_JSON_MODELS];
 
   let lastErr: unknown = null;
+  const attempts: string[] = [];
 
   for (const model of models) {
     let tokenBudget = Math.min(
@@ -239,6 +271,7 @@ export async function generateJson<T>(params: {
       lastErr = err;
       const msg = geminiErrorText(err);
       const status = geminiErrorStatus(err);
+      attempts.push(`${model} attempt ${attempt + 1}: ${shortGeminiReason(status, msg)}`);
       console.warn(
         `[gemini-client] Model "${model}" attempt ${attempt + 1} failed (${status || 'n/a'}): ${msg.slice(0, 180)}`,
       );
@@ -257,6 +290,7 @@ export async function generateJson<T>(params: {
           );
           break;
         }
+        if (attempts.length) err.detail = attempts.join('\n');
         throw err;
       }
 
@@ -271,9 +305,10 @@ export async function generateJson<T>(params: {
         currentApiKey = null;
         firestoreConfigService.clearCache();
 
-        throw new AppError(
+        throw geminiAppError(
           401,
           'Gemini API Authentication Failed: The API key in Firestore (config/genai) or .env is invalid, unauthorized, or expired. Please set a valid Google AI Studio Key (starting with AIzaSy...) at https://aistudio.google.com/app/apikey and update Firestore collection "config", document "genai".',
+          attempts,
         );
       }
 
@@ -291,9 +326,10 @@ export async function generateJson<T>(params: {
       }
 
       if (isParseError) {
-        throw new AppError(
+        throw geminiAppError(
           502,
           'AI returned a response we could not read. Please try again.',
+          attempts,
         );
       }
 
@@ -311,14 +347,15 @@ export async function generateJson<T>(params: {
       }
 
       const isCreditsDepleted =
+        status === 402 ||
         msg.includes('402') ||
-        msg.includes('prepayment credits') ||
-        msg.includes('credits are depleted');
+        /prepayment credits|credits are depleted|credit balance|insufficient credit|billing/i.test(msg);
 
       if (isCreditsDepleted) {
-        throw new AppError(
+        throw geminiAppError(
           402,
           'Gemini API prepayment credits are depleted. Please manage your project and billing in Google AI Studio at https://ai.studio/projects.',
+          attempts,
         );
       }
 
@@ -363,15 +400,17 @@ export async function generateJson<T>(params: {
       }
 
       if (isTransientOrRetryable) {
-        throw new AppError(
+        throw geminiAppError(
           503,
           'Gemini AI is temporarily busy or unavailable. Please try again in a few moments.',
+          attempts,
         );
       }
 
-      throw new AppError(
+      throw geminiAppError(
         502,
         'Failed to generate AI response. Please try again.',
+        attempts,
       );
     }
     }
@@ -383,13 +422,22 @@ export async function generateJson<T>(params: {
     lastMsg.includes('high demand') ||
     lastMsg.includes('UNAVAILABLE')
   ) {
-    throw new AppError(
+    throw geminiAppError(
       503,
       'Gemini AI is currently experiencing high demand across all models. Spikes in demand are temporary, please try again in a few moments.',
+      attempts,
     );
   }
 
-  throw lastErr;
+  if (lastErr instanceof AppError) {
+    if (attempts.length) lastErr.detail = attempts.join('\n');
+    throw lastErr;
+  }
+  throw geminiAppError(
+    502,
+    'Failed to generate AI response. Please try again.',
+    attempts,
+  );
 }
 
 export const DEFAULT_LIVE_MODEL = 'DEFAULT_LIVE_MODEL';

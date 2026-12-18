@@ -1,4 +1,7 @@
 export class AppError extends Error {
+  /** Operator-facing reason. Shown in Discord alerts, not in the client response. */
+  detail?: string;
+
   constructor(
     public readonly statusCode: number,
     message: string,
