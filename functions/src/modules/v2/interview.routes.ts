@@ -187,18 +187,6 @@ router.post(
   }),
 );
 
-router.post(
-  '/:id/schedule-close',
-  validate(idParamSchema, 'params'),
-  asyncHandler(async (req, res) => {
-    const result = await interviewService.scheduleInterviewClose(
-      req.user!.uid,
-      String(req.params.id),
-    );
-    sendSuccess(res, result, 'Interview close scheduled');
-  }),
-);
-
 router.patch(
   '/:id/status',
   validate(idParamSchema, 'params'),

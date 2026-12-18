@@ -172,8 +172,6 @@ export interface InterviewDoc {
   candidateName?: string | null;
   startedAt?: Timestamp;
   completedAt?: Timestamp;
-  /** Wall-clock instant when a closed session must be scored. Cleared by completion. */
-  autoSettleAt?: Timestamp;
   durationSec?: number;
   autoEnded: boolean;
   // TODO: endReason listed as missing in architecture �Review � required by complete-interview

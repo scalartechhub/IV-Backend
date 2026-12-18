@@ -3,7 +3,7 @@
  * Supports Practice UI: templateId, companyId, quickStart.
  */
 
-import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import type {
   EndReason,
@@ -783,52 +783,6 @@ export async function settleInterviewWhenTimeExpires(
     }
     throw error;
   }
-}
-
-export interface ScheduleCloseResult {
-  outcome: 'scheduled' | 'completed' | 'expired' | 'skipped';
-  status: InterviewStatus;
-  remainingSeconds: number;
-}
-
-/**
- * Remember that the candidate left the page.
- * If the allotted time is already over, score the interview in this request.
- * Otherwise store `autoSettleAt` so the 30-minute sweep finishes it when the clock runs out.
- */
-export async function scheduleInterviewClose(
-  uid: string,
-  interviewId: string,
-): Promise<ScheduleCloseResult> {
-  const db = ensureAdmin();
-  const ref = interviewRef(db, interviewId);
-  const snap = await ref.get();
-  if (!snap.exists) throw new AppError(404, 'Interview not found.');
-  const interview = snap.data()!;
-  if (interview.userId !== uid) {
-    throw new AppError(403, 'Interview does not belong to the authenticated user.');
-  }
-  if (TERMINAL_INTERVIEW_STATUSES.includes(interview.status)) {
-    return { outcome: 'skipped', status: interview.status, remainingSeconds: 0 };
-  }
-
-  const remainingSeconds = computeRemainingSeconds(interview);
-  const dueMs = Date.now() + remainingSeconds * 1000;
-  await ref.update({
-    autoSettleAt: Timestamp.fromMillis(dueMs),
-    updatedAt: FieldValue.serverTimestamp(),
-  });
-
-  if (remainingSeconds > 0) {
-    return { outcome: 'scheduled', status: interview.status, remainingSeconds };
-  }
-
-  const settled = await settleInterviewWhenTimeExpires(uid, interviewId);
-  return {
-    outcome: settled.outcome,
-    status: settled.status,
-    remainingSeconds: 0,
-  };
 }
 
 /**

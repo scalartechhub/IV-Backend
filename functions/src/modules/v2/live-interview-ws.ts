@@ -39,10 +39,7 @@ import {
   requiredSnippetQuestionCount,
   type CodeSnippetPayload,
 } from '../../library/code-snippet';
-import {
-  scheduleInterviewClose,
-  settleInterviewWhenTimeExpires,
-} from '../../services/interview.service';
+import { settleInterviewWhenTimeExpires } from '../../services/interview.service';
 import {
   appendAssistantTurn,
   appendCandidateTurn,
@@ -134,42 +131,6 @@ const sendJson = (socket: WebSocket, payload: Record<string, unknown>): void => 
   if (socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(payload));
   }
-};
-
-/** Interviews whose browser socket has closed, waiting until the allotted clock runs out. */
-const disconnectSettleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-/** Open live sockets per interview, so a reconnect cancels a pending close-tab settle. */
-const liveSocketCounts = new Map<string, number>();
-
-const cancelDisconnectSettle = (interviewId: string): void => {
-  const pending = disconnectSettleTimers.get(interviewId);
-  if (pending == null) return;
-  clearTimeout(pending);
-  disconnectSettleTimers.delete(interviewId);
-};
-
-/**
- * Finish the interview when its wall-clock duration elapses, even if the tab or
- * mobile browser is already gone. A new live socket for the same interview cancels this.
- */
-const scheduleDisconnectSettle = (interviewId: string, uid: string, remainingSec: number): void => {
-  cancelDisconnectSettle(interviewId);
-  const delayMs = Math.max(0, Math.floor(remainingSec)) * 1000 + TIME_EXPIRED_CLOSE_GRACE_MS;
-  const timer = setTimeout(() => {
-    disconnectSettleTimers.delete(interviewId);
-    if ((liveSocketCounts.get(interviewId) ?? 0) > 0) return;
-    void settleInterviewWhenTimeExpires(uid, interviewId).catch((error) => {
-      logger.error('[v2-live-interview] closed-tab time settle failed', {
-        interviewId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
-  }, delayMs);
-  disconnectSettleTimers.set(interviewId, timer);
-  logger.info('[v2-live-interview] scheduled settle after socket closed', {
-    interviewId,
-    remainingSec: Math.max(0, Math.floor(remainingSec)),
-  });
 };
 
 /** True when the interviewer turn already asked something the candidate must answer. */
@@ -279,8 +240,6 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
     let kickoffRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let timerTickId: ReturnType<typeof setInterval> | null = null;
     let timeExpiredCloseId: ReturnType<typeof setTimeout> | null = null;
-    let expirySettleScheduled = false;
-    let countedLive = false;
     /** True between client activityStart and activityEnd — hold AI audio so it cannot talk over the user. */
     let userTurnOpen = false;
     /** Caption text from the browser STT — forwarded to Gemini if audio alone is insufficient. */
@@ -398,46 +357,26 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
     let uid = '';
 
     clientSocket.on('close', () => {
-      const settleUid = uid;
       const settleId = interviewId;
-      const wasLive = countedLive;
-      const expiryAlreadyScheduled = expirySettleScheduled;
       void awaitPersistQueue(persistQueue)
         .then(async () => {
-          if (!settleId) return null;
+          if (!settleId) return;
           try {
-            return await syncInterviewTimer(settleId);
+            await syncInterviewTimer(settleId);
           } catch (error) {
-            if (error instanceof Error && /already completed/i.test(error.message)) {
-              return 'terminal' as const;
+            if (!(error instanceof Error && /already completed/i.test(error.message))) {
+              logger.warn('[v2-live-interview] timer sync on close failed', {
+                interviewId: settleId,
+                error: error instanceof Error ? error.message : String(error),
+              });
             }
-            return null;
           }
         })
-        .then((timer) => {
+        .then(() => {
           closeAll();
-          if (!wasLive || !settleId) return;
-          const left = Math.max(0, (liveSocketCounts.get(settleId) ?? 1) - 1);
-          if (left > 0) {
-            liveSocketCounts.set(settleId, left);
-            return;
-          }
-          liveSocketCounts.delete(settleId);
-          if (!settleUid || expiryAlreadyScheduled || timer === 'terminal') return;
-          void scheduleInterviewClose(settleUid, settleId).catch((error) => {
-            logger.error('[v2-live-interview] close schedule failed', error);
-          });
-          const remainingSec =
-            timer && typeof timer === 'object'
-              ? timer.remainingSeconds
-              : latestInterview
-                ? computeRemainingSeconds(latestInterview)
-                : null;
-          if (remainingSec == null) return;
-          scheduleDisconnectSettle(settleId, settleUid, remainingSec);
         })
         .catch((error) => {
-          logger.error('[v2-live-interview] socket close settle schedule failed', error);
+          logger.error('[v2-live-interview] socket close failed', error);
           closeAll();
         });
     });
@@ -510,11 +449,6 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
 
       const started = await ensureInterviewLiveStarted(interviewId);
       let interview = started.interview;
-      if (!countedLive) {
-        countedLive = true;
-        liveSocketCounts.set(interviewId, (liveSocketCounts.get(interviewId) ?? 0) + 1);
-        cancelDisconnectSettle(interviewId);
-      }
 
       let candidateName = interview.candidateName?.trim() || '';
       if (!candidateName || /^(candidate|user|anonymous|guest|null|undefined)$/i.test(candidateName)) {
@@ -689,8 +623,6 @@ export const setupV2LiveInterviewWebSocket = (server: Server): void => {
             if (timeExpiredCloseId == null) {
               const settleUid = uid;
               const settleId = interviewId;
-              expirySettleScheduled = true;
-              cancelDisconnectSettle(settleId);
               timeExpiredCloseId = setTimeout(() => {
                 timeExpiredCloseId = null;
                 void settleInterviewWhenTimeExpires(settleUid, settleId)
