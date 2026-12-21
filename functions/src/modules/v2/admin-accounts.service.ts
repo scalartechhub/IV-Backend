@@ -157,6 +157,17 @@ export async function createAdminAccount(
     resolvedCompanyName = String(companyData['name'] || '').trim() || null;
   }
 
+  if (role === 'employer' && resolvedCompanyId) {
+    const existingEmployer = await db.collection(ADMIN_COLLECTION)
+      .where('companyId', '==', resolvedCompanyId)
+      .where('role', '==', 'employer')
+      .limit(1)
+      .get();
+    if (!existingEmployer.empty) {
+      throw new AppError(409, 'This company already has an Employer.');
+    }
+  }
+
   const storedDisplayName = role === 'employer' ? (resolvedCompanyName || '') : displayName;
   if (!storedDisplayName) {
     throw new AppError(400, role === 'employer'
