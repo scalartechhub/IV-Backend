@@ -89,6 +89,46 @@ export const computeLiveElapsedSec = (
   return Math.max(0, Math.min(durationSeconds, durationSeconds - remaining));
 };
 
+const positiveDurationSec = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : null;
+
+/**
+ * Actual session length. Early quits must not inherit the planned allotment.
+ * Uses the shortest positive sample among the client timer, stored elapsed
+ * fields, and startedAt → completedAt (or now).
+ */
+export const resolveInterviewDurationSec = (
+  interview: Pick<
+    InterviewDoc,
+    'startedAt' | 'completedAt' | 'config' | 'durationSec' | 'liveElapsedSec'
+  >,
+  clientSec?: number | null,
+  nowMs = Date.now(),
+): number => {
+  const planned = durationSecondsFor(interview);
+  const completedMs = timestampMs(interview.completedAt ?? null);
+  // Open interviews keep the stored live timer. Wall clock to "now" is only
+  // used when finishing, or after completedAt is already written.
+  const endMs = completedMs ?? (clientSec != null ? nowMs : null);
+  const startedMs = timestampMs(interview.startedAt ?? null);
+  const wallSec =
+    startedMs != null && endMs != null
+      ? Math.max(0, Math.floor((endMs - startedMs) / 1000))
+      : null;
+
+  const samples = [
+    positiveDurationSec(clientSec),
+    positiveDurationSec(interview.durationSec),
+    positiveDurationSec(interview.liveElapsedSec),
+    wallSec != null && wallSec > 0 ? wallSec : null,
+  ].filter((value): value is number => value != null);
+
+  if (!samples.length) return 0;
+  return Math.min(planned, Math.min(...samples));
+};
+
 export const resolveResumeMode = (
   interview: Pick<InterviewDoc, 'conversation' | 'lastSpeaker'>,
 ): V2LiveResumeMode => {

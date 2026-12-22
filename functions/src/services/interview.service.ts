@@ -46,6 +46,7 @@ import {
   computeLiveElapsedSec,
   computeRemainingSeconds,
   formatConversationTranscript,
+  resolveInterviewDurationSec,
 } from '../modules/v2/v2-live-interview.persistence';
 import { checkAchievements } from './achievement.service';
 import {
@@ -730,12 +731,7 @@ export async function updateInterviewStatus(
 const TERMINAL_INTERVIEW_STATUSES: InterviewStatus[] = ['completed', 'abandoned', 'expired'];
 
 function interviewDurationSec(interview: InterviewDoc): number {
-  const minutes = interview.config?.durationMinutes;
-  if (typeof minutes === 'number' && minutes > 0) return Math.round(minutes * 60);
-  if (typeof interview.durationSec === 'number' && interview.durationSec > 0) {
-    return interview.durationSec;
-  }
-  return 0;
+  return resolveInterviewDurationSec(interview);
 }
 
 export interface SettleExpiryResult {
@@ -830,7 +826,7 @@ export async function completeInterview(
   const db = ensureAdmin();
   await ensureUserDefaults(db, uid);
 
-  const { interviewId, transcriptSummary, durationSec, endReason } = input;
+  const { interviewId, transcriptSummary, endReason } = input;
 
   const interviewSnap = await interviewRef(db, interviewId).get();
   if (!interviewSnap.exists) {
@@ -843,6 +839,11 @@ export async function completeInterview(
   if (interview.status === 'completed') {
     throw new AppError(412, 'Interview is already completed.');
   }
+
+  const durationSec = resolveInterviewDurationSec(
+    interview as InterviewDoc,
+    input.durationSec,
+  );
 
   const resolvedTranscript =
     transcriptSummary.trim() ||
@@ -1051,6 +1052,7 @@ export async function completeInterview(
       xpEarned,
       status: 'completed',
       durationSec,
+      liveElapsedSec: durationSec,
       endReason,
       autoEnded: endReason === 'time_expired',
       transcriptArchived: interview.transcriptArchived ?? false,
@@ -1160,11 +1162,22 @@ export async function getInterview(uid: string, interviewId: string) {
   if (data.userId !== uid) {
     throw new AppError(403, 'Interview does not belong to the authenticated user.');
   }
+  const interview = data as InterviewDoc;
+  if (TERMINAL_INTERVIEW_STATUSES.includes(interview.status)) {
+    const durationSec = resolveInterviewDurationSec(interview);
+    return {
+      id: snap.id,
+      ...data,
+      durationSec: durationSec || interview.durationSec,
+      remainingSeconds: 0,
+      liveElapsedSec: durationSec || interview.liveElapsedSec || 0,
+    };
+  }
   return {
     id: snap.id,
     ...data,
-    remainingSeconds: computeRemainingSeconds(data as InterviewDoc),
-    liveElapsedSec: computeLiveElapsedSec(data as InterviewDoc),
+    remainingSeconds: computeRemainingSeconds(interview),
+    liveElapsedSec: computeLiveElapsedSec(interview),
   };
 }
 

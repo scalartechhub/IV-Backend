@@ -1,5 +1,7 @@
 import { db } from '../../config/firebase';
 import { DocumentSnapshot, Query } from 'firebase-admin/firestore';
+import type { InterviewDoc } from '../../interfaces/interview.interface';
+import { resolveInterviewDurationSec } from './v2-live-interview.persistence';
 import { resolveAdminActor } from './admin-accounts.service';
 
 export type InterviewOriginFilter = 'ALL' | 'invited' | 'interview_link' | 'onboarded';
@@ -727,7 +729,7 @@ function serializeInterview(
     createdAt: toIso(row.createdAt),
     startedAt: toIso(row.startedAt),
     completedAt: toIso(row.completedAt),
-    durationSec: row.durationSec ?? null,
+    durationSec: resolveInterviewDurationSec(row as unknown as InterviewDoc) || row.durationSec || null,
     liveElapsedSec: row.liveElapsedSec ?? null,
     endReason: row.endReason ?? null,
     inviteId: row.inviteId ?? null,
