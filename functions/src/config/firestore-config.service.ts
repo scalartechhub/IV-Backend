@@ -224,12 +224,12 @@ class FirestoreConfigService {
 
       const genaiConfig: GenAIConfig = {
         apiKey: genaiDoc.apiKey || genaiDoc.GEMINI_API_KEY || aiDoc.geminiApiKey || "",
-        model: genaiDoc.model || genaiDoc.GEMINI_MODEL || "gemini-3.6-flash",
-        liveModel: genaiDoc.liveModel || genaiDoc.GEMINI_LIVE_MODEL || "gemini-2.5-flash-native-audio-preview-12-2025",
+        model: genaiDoc.model || genaiDoc.GEMINI_MODEL || "",
+        liveModel: genaiDoc.liveModel || genaiDoc.GEMINI_LIVE_MODEL || "",
         fallbackModels: parseFallbackModels(genaiDoc.fallbackModels || genaiDoc.GEMINI_FALLBACK_MODELS),
         voiceName: genaiDoc.voiceName || genaiDoc.GEMINI_VOICE_NAME || "Charon",
         timeoutMs: genaiDoc.timeoutMs ? Number(genaiDoc.timeoutMs) : 120000,
-        resumeModel: genaiDoc.resumeModel || genaiDoc.RESUME_GEMINI_MODEL || "gemini-3.6-flash",
+        resumeModel: genaiDoc.resumeModel || genaiDoc.RESUME_GEMINI_MODEL || "",
       };
 
       // Parse Razorpay Config (exclusively from 'config/razorpay')

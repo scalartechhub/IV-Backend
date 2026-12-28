@@ -1,4 +1,5 @@
-import { getGenAI, getGeminiFallbackModels, GEMINI_REQUEST_TIMEOUT_MS } from "../../config/gemini";
+import { ThinkingLevel } from "@google/genai";
+import { getActiveGeminiModel, getGenAI, getGeminiFallbackModels, GEMINI_REQUEST_TIMEOUT_MS } from "../../config/gemini";
 import { appConfig } from "../../config/app.config";
 import { logger } from "../../shared/logger";
 import { AppError, safeJsonParse } from "../../shared/utils";
@@ -67,20 +68,18 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
   });
 };
 
-/** Gemini 2.x thinking models accept a budget. Gemini 3 Flash/Lite need a level, and thinking eats the JSON. */
+/** Gemini 2.5 accepts budget 0; Gemini 3 Flash/Lite use minimal level so thinking does not cut off JSON. */
 const thinkingConfigFor = (
   model: string,
-): { thinkingConfig?: { thinkingBudget: number } } => {
+): { thinkingConfig?: { thinkingBudget: number } | { thinkingLevel: ThinkingLevel } } => {
   if (/gemini-2\.5-(flash|lite)/i.test(model)) {
     return { thinkingConfig: { thinkingBudget: 0 } };
   }
+  if (/gemini-3(?:\.\d+)?-(?:flash|lite)/i.test(model)) {
+    return { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } };
+  }
   return {};
 };
-
-const isGemini3FlashFamily = (model: string): boolean =>
-  /gemini-3(?:\.\d+)?-(?:flash|lite)/i.test(model);
-
-const STABLE_JSON_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"] as const;
 
 export type GenerateJSONOptions = {
   maxOutputTokens?: number;
@@ -107,12 +106,12 @@ export class AIService {
     const { maxOutputTokens, temperature } = resolveGenerateJSONOptions(options);
     const trimmedPrompt = trimPrompt(prompt);
     let lastError: unknown;
-    const configured = getGeminiFallbackModels().filter((model) => !isGemini3FlashFamily(model));
-    const fallbackModels = configured.length > 0 ? [...configured] : [...STABLE_JSON_MODELS];
-    for (const stable of STABLE_JSON_MODELS) {
-      if (!fallbackModels.includes(stable)) fallbackModels.push(stable);
-    }
-    const primaryModel = fallbackModels[0];
+    const primaryModel = getActiveGeminiModel();
+    const configured = getGeminiFallbackModels();
+    const fallbackModels = [
+      primaryModel,
+      ...configured.filter((model) => model !== primaryModel),
+    ].filter((model, index, list) => Boolean(model) && list.indexOf(model) === index);
     let maxTokens = maxOutputTokens;
 
     for (const model of fallbackModels) {

@@ -19,7 +19,7 @@ export function getDefaultModel(): string {
   if (!model) {
     throw new AppError(
       503,
-      'Gemini AI model is not configured. Please set the "model" field in Firestore collection "config", document "genai" (e.g. "gemini-2.0-flash").',
+      'Gemini AI model is not configured. Please set the "model" field in Firestore collection "config", document "genai" (e.g. "gemini-3.6-flash").',
     );
   }
   return model;
@@ -108,11 +108,6 @@ function geminiAppError(statusCode: number, message: string, attempts: string[])
 /** Models that just returned 429 are skipped so the next request does not wait on them. */
 const quotaCooldownUntil = new Map<string, number>();
 const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
-/**
- * JSON calls (roadmap, resume, onboarding, scoring) stay on these models.
- * Gemini 3 Flash and Lite, including gemini-3.5-flash-lite, share one demand spike and return 503.
- */
-const STABLE_JSON_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
 
 function isQuotaLimited(message: string): boolean {
   return /429|RESOURCE_EXHAUSTED|exceeded your current quota/i.test(message);
@@ -129,10 +124,6 @@ function isQuotaCoolingDown(model: string): boolean {
     return false;
   }
   return true;
-}
-
-function isGemini3FlashFamily(model: string): boolean {
-  return /gemini-3(?:\.\d+)?-(?:flash|lite)/i.test(model);
 }
 
 let client: GoogleGenAI | null = null;
@@ -193,9 +184,8 @@ function readGeneratedText(result: GeneratedContent): string {
 }
 
 /**
- * Generate structured JSON from a system + user prompt pair.
- * Gemini 3 Flash/Lite are not used here. Those models return 503 under demand, including the
- * configured fallback gemini-3.5-flash-lite. Live voice still uses liveModel.
+ * Generate structured JSON from a system + user prompt pair using the models configured
+ * in Firestore `config/genai` (`model` / `resumeModel`, then `fallbackModels`).
  */
 export async function generateJson<T>(params: {
   systemInstruction: string;
@@ -213,15 +203,12 @@ export async function generateJson<T>(params: {
   const primaryModel = /gemini-/i.test(rawModel) ? rawModel : getDefaultModel();
   const fallbacks = getFallbackModels();
 
-  const configured = [primaryModel, ...fallbacks.filter((model) => model !== primaryModel)].filter(
-    (model) => !isGemini3FlashFamily(model),
-  );
-  const modelsToTry = configured.length > 0 ? configured : [...STABLE_JSON_MODELS];
-  for (const stable of STABLE_JSON_MODELS) {
-    if (!modelsToTry.includes(stable)) modelsToTry.push(stable);
-  }
+  const modelsToTry = [
+    primaryModel,
+    ...fallbacks.filter((model) => model !== primaryModel),
+  ].filter((model, index, list) => Boolean(model) && list.indexOf(model) === index);
   const readyModels = modelsToTry.filter((model) => !isQuotaCoolingDown(model));
-  const models = readyModels.length > 0 ? readyModels : [...STABLE_JSON_MODELS];
+  const models = readyModels.length > 0 ? readyModels : modelsToTry;
 
   let lastErr: unknown = null;
   const attempts: string[] = [];

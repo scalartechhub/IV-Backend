@@ -1,12 +1,10 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { appConfig } from "./app.config";
 import { secretService } from "./secrets";
 import { logger } from "../shared/logger";
 import { AppError, parseModelJson } from "../shared/utils";
 
 import { firestoreConfigService } from "./firestore-config.service";
-
-const SECONDARY_FALLBACK_MODEL = "gemini-1.5-flash";
 
 export function getActiveGeminiModel(): string {
   const model = (
@@ -111,7 +109,11 @@ export const geminiModel = {
             topK: 40,
             maxOutputTokens,
             responseMimeType: "application/json",
-            ...(/gemini-2\.5-(flash|lite)/i.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            ...(/gemini-2\.5-(flash|lite)/i.test(model)
+              ? { thinkingConfig: { thinkingBudget: 0 } }
+              : /gemini-3(?:\.\d+)?-(?:flash|lite)/i.test(model)
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                : {}),
           },
         });
 
