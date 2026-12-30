@@ -166,19 +166,49 @@ async function loadScope(actor: AdminActor): Promise<CandidateScope> {
 
   const workIds = new Set<string>();
   if (companyWide) {
-    const [jobs, links] = await Promise.all([
-      actor.companyId
-        ? db.collection('jobDescription').where('companyId', '==', actor.companyId).select('companyId').limit(500).get()
-        : Promise.resolve(null),
-      actor.companyId
-        ? db.collection('InterviewLinks').where('companyId', '==', actor.companyId).select('jdId').limit(500).get()
-        : Promise.resolve(null),
+    const jobQueries = [
+      ...chunked(memberIds, 30).map((chunk) =>
+        db.collection('jobDescription').where('createdBy', 'in', chunk).select('companyId').get(),
+      ),
+    ];
+    if (actor.companyId) {
+      jobQueries.push(
+        db.collection('jobDescription').where('companyId', '==', actor.companyId).select('companyId').get(),
+      );
+    }
+    const linkQueries = [
+      ...chunked(memberIds, 30).map((chunk) =>
+        db.collection('InterviewLinks').where('createdBy', 'in', chunk).select('jdId').get(),
+      ),
+    ];
+    if (actor.companyId) {
+      linkQueries.push(
+        db.collection('InterviewLinks').where('companyId', '==', actor.companyId).select('jdId').get(),
+      );
+    }
+    const [jobSnaps, linkSnaps] = await Promise.all([
+      Promise.all(jobQueries),
+      Promise.all(linkQueries),
     ]);
-    for (const doc of jobs?.docs || []) workIds.add(doc.id);
-    for (const doc of links?.docs || []) {
-      workIds.add(doc.id);
-      const jdId = String(doc.data()['jdId'] || '').trim();
-      if (jdId) workIds.add(jdId);
+    for (const snap of jobSnaps) {
+      for (const doc of snap.docs) workIds.add(doc.id);
+    }
+    for (const snap of linkSnaps) {
+      for (const doc of snap.docs) {
+        workIds.add(doc.id);
+        const jdId = String(doc.data()['jdId'] || '').trim();
+        if (jdId) workIds.add(jdId);
+      }
+    }
+    if (workIds.size > 0) {
+      const extraLinkSnaps = await Promise.all(
+        chunked([...workIds], 30).map((chunk) =>
+          db.collection('InterviewLinks').where('jdId', 'in', chunk).select('jdId').get(),
+        ),
+      );
+      for (const snap of extraLinkSnaps) {
+        for (const doc of snap.docs) workIds.add(doc.id);
+      }
     }
   }
 
@@ -197,11 +227,11 @@ async function loadScope(actor: AdminActor): Promise<CandidateScope> {
 
 async function loadRaw(scope: CandidateScope): Promise<{ rows: RawCandidate[]; exhausted: boolean }> {
   if (scope.unscoped) {
-    const [candidates, interviews] = await Promise.all([
+    const [candidates, interviews, users] = await Promise.all([
       scanOrdered('candidateInvites', 'sentAt', CANDIDATE_FIELDS),
       scanOrdered('interviewInvites', 'createdAt', INTERVIEW_FIELDS),
+      loadByChunks('users', 'invitedBy', scope.memberIds, USER_FIELDS),
     ]);
-    const users = await loadByChunks('users', 'invitedBy', scope.memberIds, USER_FIELDS, 200);
     return {
       rows: [
         ...candidates.docs.map(mapCandidateInvite),
@@ -235,7 +265,7 @@ async function loadRaw(scope: CandidateScope): Promise<{ rows: RawCandidate[]; e
   const [candidateSnaps, interviewSnaps, users] = await Promise.all([
     Promise.all(candidateQueries),
     Promise.all(interviewQueries),
-    loadByChunks('users', 'invitedBy', scope.memberIds, USER_FIELDS, 200),
+    loadByChunks('users', 'invitedBy', scope.memberIds, USER_FIELDS),
   ]);
 
   const byId = new Map<string, RawCandidate>();
@@ -279,13 +309,15 @@ async function loadByChunks(
   field: string,
   ids: string[],
   fields: readonly string[],
-  limit: number,
+  limit?: number,
 ): Promise<DocumentSnapshot[]> {
   const unique = [...new Set(ids.filter(Boolean))];
   const snaps = await Promise.all(
-    chunked(unique, 30).map((chunk) =>
-      db.collection(collectionName).where(field, 'in', chunk).select(...fields).limit(limit).get(),
-    ),
+    chunked(unique, 30).map((chunk) => {
+      let q: Query = db.collection(collectionName).where(field, 'in', chunk).select(...fields);
+      if (typeof limit === 'number' && limit > 0) q = q.limit(limit);
+      return q.get();
+    }),
   );
   const docs: DocumentSnapshot[] = [];
   const seen = new Set<string>();

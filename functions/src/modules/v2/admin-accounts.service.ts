@@ -66,9 +66,15 @@ export async function resolveAdminActor(uid: string): Promise<AdminActor> {
     const companyId = role === 'super_admin'
       ? null
       : (data['companyId'] ? String(data['companyId']).trim() : null);
-    const companyName = role === 'super_admin'
+    let companyName = role === 'super_admin'
       ? null
       : (data['companyName'] ? String(data['companyName']).trim() : null);
+    if (companyId && !companyName) {
+      const compSnap = await db.collection(COMPANIES_COLLECTION).doc(companyId).get().catch(() => null);
+      if (compSnap?.exists) {
+        companyName = String(compSnap.data()?.['name'] || '').trim() || null;
+      }
+    }
     return { uid, email, displayName, role, companyId, companyName, isActive };
   }
 
@@ -83,8 +89,15 @@ export async function resolveAdminActor(uid: string): Promise<AdminActor> {
     const role = normalizeAdminRole(claimRole);
     const companyId = role === 'super_admin'
       ? null
-      : (authUser?.customClaims?.['companyId'] ? String(authUser.customClaims['companyId']) : null);
-    return { uid, email, displayName, role, companyId, companyName: null, isActive: true };
+      : (authUser?.customClaims?.['companyId'] ? String(authUser.customClaims['companyId']).trim() : null);
+    let companyName: string | null = null;
+    if (companyId) {
+      const compSnap = await db.collection(COMPANIES_COLLECTION).doc(companyId).get().catch(() => null);
+      if (compSnap?.exists) {
+        companyName = String(compSnap.data()?.['name'] || '').trim() || null;
+      }
+    }
+    return { uid, email, displayName, role, companyId, companyName, isActive: true };
   }
 
   if (BOOTSTRAP_SUPER_ADMINS.has(email)) {

@@ -287,8 +287,11 @@ async function countVisibleInterviews(args: {
     if (args.userId) q = q.where('userId', '==', args.userId);
     q = applyStatusQuery(q, args.statusFilter);
     if (args.originFilter !== 'ALL') q = q.where('interviewOrigin', '==', args.originFilter);
-    const snap = await q.count().get();
-    return snap.data().count;
+    const [allSnap, deletedCount] = await Promise.all([
+      q.count().get(),
+      q.where('isDeleted', '==', true).count().get().then((s) => s.data().count).catch(() => 0),
+    ]);
+    return Math.max(0, allSnap.data().count - deletedCount);
   } catch (err) {
     if (!isRetryableQueryError(err)) return null;
     return null;
@@ -446,6 +449,8 @@ interface AdminInterviewScope {
   staffUids: Set<string>;
   linkIds: Set<string>;
   linkOwnerById: Map<string, string>;
+  jdIds: Set<string>;
+  jdOwnerById: Map<string, string>;
   inviteIds: Set<string>;
   inviteOwnerById: Map<string, string>;
   candidateEmails: Set<string>;
@@ -468,23 +473,47 @@ async function loadAdminInterviewScope(
     }
   }
 
+  const jdQueries = actorUids.map((uid) =>
+    db.collection('jobDescription').where('createdBy', '==', uid).select('createdBy').get(),
+  );
+  if (companyId) {
+    jdQueries.push(
+      db.collection('jobDescription').where('companyId', '==', companyId).select('createdBy').get(),
+    );
+  }
+
   const linkQueries = actorUids.map((uid) =>
-    db.collection('InterviewLinks').where('createdBy', '==', uid).select('createdBy').limit(500).get(),
+    db.collection('InterviewLinks').where('createdBy', '==', uid).select('createdBy', 'jdId').get(),
   );
   if (companyId) {
     linkQueries.push(
-      db.collection('InterviewLinks').where('companyId', '==', companyId).select('createdBy').limit(500).get(),
+      db.collection('InterviewLinks').where('companyId', '==', companyId).select('createdBy', 'jdId').get(),
     );
   }
 
   const candInviteQueries = actorUids.map((uid) =>
-    db.collection('candidateInvites').where('sentBy', '==', uid).select('email', 'sentBy').limit(500).get(),
+    db.collection('candidateInvites').where('sentBy', '==', uid).select('email', 'sentBy').get(),
+  );
+  const tokenInviteQueries = actorUids.map((uid) =>
+    db.collection('interviewInvites').where('createdBy', '==', uid).select('candidateEmail', 'createdBy').get(),
   );
 
-  const [linkSnaps, candSnaps] = await Promise.all([
+  const [jdSnaps, linkSnaps, candSnaps, tokenSnaps] = await Promise.all([
+    Promise.all(jdQueries),
     Promise.all(linkQueries),
     Promise.all(candInviteQueries),
+    Promise.all(tokenInviteQueries),
   ]);
+
+  const jdIds = new Set<string>();
+  const jdOwnerById = new Map<string, string>();
+  for (const snap of jdSnaps) {
+    for (const d of snap.docs) {
+      jdIds.add(d.id);
+      const owner = String(d.data()['createdBy'] || '').trim();
+      if (owner) jdOwnerById.set(d.id, owner);
+    }
+  }
 
   const linkIds = new Set<string>();
   const linkOwnerById = new Map<string, string>();
@@ -493,6 +522,11 @@ async function loadAdminInterviewScope(
       linkIds.add(d.id);
       const owner = String(d.data()['createdBy'] || '').trim();
       if (owner) linkOwnerById.set(d.id, owner);
+      const jdId = String(d.data()['jdId'] || '').trim();
+      if (jdId) {
+        jdIds.add(jdId);
+        if (owner && !jdOwnerById.has(jdId)) jdOwnerById.set(jdId, owner);
+      }
     }
   }
 
@@ -512,6 +546,18 @@ async function loadAdminInterviewScope(
       }
     }
   }
+  for (const snap of tokenSnaps) {
+    for (const d of snap.docs) {
+      inviteIds.add(d.id);
+      const owner = String(d.data()['createdBy'] || '').trim();
+      if (owner) inviteOwnerById.set(d.id, owner);
+      const email = String(d.data()['candidateEmail'] || '').trim().toLowerCase();
+      if (email) {
+        candidateEmails.add(email);
+        if (owner && !emailOwnerById.has(email)) emailOwnerById.set(email, owner);
+      }
+    }
+  }
 
   return {
     adminUid,
@@ -519,6 +565,8 @@ async function loadAdminInterviewScope(
     staffUids,
     linkIds,
     linkOwnerById,
+    jdIds,
+    jdOwnerById,
     inviteIds,
     inviteOwnerById,
     candidateEmails,
@@ -534,16 +582,26 @@ async function loadSuperAdminAudienceScope(
     return loadAdminInterviewScope(adminUid, null, 'mine');
   }
 
-  const [adminSnap, linkSnap, inviteSnap] = await Promise.all([
+  const [adminSnap, jdSnap, linkSnap, inviteSnap, tokenSnap] = await Promise.all([
     db.collection('admin').select('role').limit(1000).get(),
-    db.collection('InterviewLinks').select('createdBy').limit(2000).get(),
-    db.collection('candidateInvites').select('email', 'sentBy').limit(2000).get(),
+    db.collection('jobDescription').select('createdBy').get(),
+    db.collection('InterviewLinks').select('createdBy').get(),
+    db.collection('candidateInvites').select('email', 'sentBy').get(),
+    db.collection('interviewInvites').select('candidateEmail', 'createdBy').get(),
   ]);
 
   const staffUids = new Set<string>();
   for (const doc of adminSnap.docs) {
     const role = String(doc.data()['role'] || '').toLowerCase();
     if (role === 'staff' || role === 'admin') staffUids.add(doc.id);
+  }
+
+  const jdIds = new Set<string>();
+  const jdOwnerById = new Map<string, string>();
+  for (const doc of jdSnap.docs) {
+    jdIds.add(doc.id);
+    const owner = String(doc.data()['createdBy'] || '').trim();
+    if (owner) jdOwnerById.set(doc.id, owner);
   }
 
   const linkIds = new Set<string>();
@@ -568,6 +626,16 @@ async function loadSuperAdminAudienceScope(
       if (owner) emailOwnerById.set(email, owner);
     }
   }
+  for (const doc of tokenSnap.docs) {
+    inviteIds.add(doc.id);
+    const owner = String(doc.data()['createdBy'] || '').trim();
+    if (owner) inviteOwnerById.set(doc.id, owner);
+    const email = String(doc.data()['candidateEmail'] || '').trim().toLowerCase();
+    if (email) {
+      candidateEmails.add(email);
+      if (owner && !emailOwnerById.has(email)) emailOwnerById.set(email, owner);
+    }
+  }
 
   return {
     adminUid,
@@ -575,6 +643,8 @@ async function loadSuperAdminAudienceScope(
     staffUids,
     linkIds,
     linkOwnerById,
+    jdIds,
+    jdOwnerById,
     inviteIds,
     inviteOwnerById,
     candidateEmails,
@@ -583,8 +653,10 @@ async function loadSuperAdminAudienceScope(
 }
 
 function matchesAdminScope(row: InterviewRow, scope: AdminInterviewScope): boolean {
-  const linkId = String(row['interviewLinkId'] || '');
-  const inviteId = String(row['inviteId'] || '');
+  const cfg = (row['config'] || {}) as Record<string, unknown>;
+  const linkId = String(row['interviewLinkId'] || cfg['interviewLinkId'] || '').trim();
+  const jdId = String(row['jdId'] || cfg['jdId'] || '').trim();
+  const inviteId = String(row['inviteId'] || cfg['inviteId'] || '').trim();
   const email = String(row['candidateEmail'] || '').trim().toLowerCase();
 
   let owner = '';
@@ -595,6 +667,9 @@ function matchesAdminScope(row: InterviewRow, scope: AdminInterviewScope): boole
   } else if (inviteId && scope.inviteIds.has(inviteId)) {
     matched = true;
     owner = scope.inviteOwnerById.get(inviteId) || '';
+  } else if (jdId && scope.jdIds.has(jdId)) {
+    matched = true;
+    owner = scope.jdOwnerById.get(jdId) || '';
   } else if (email && scope.candidateEmails.has(email)) {
     matched = true;
     owner = scope.emailOwnerById.get(email) || '';
