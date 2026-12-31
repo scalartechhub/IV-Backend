@@ -12,9 +12,9 @@ const RETRYABLE_PATTERN =
   /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily unavailable/i;
 
 const BILLING_QUOTA_PATTERN =
-  /prepayment credits|billing|quota exceeded|insufficient quota|payment required/i;
+  /prepayment credits|credits are depleted|credit balance|insufficient credit|payment required/i;
 
-const RATE_LIMIT_PATTERN = /429|RESOURCE_EXHAUSTED|rate.?limit|too many requests/i;
+const RATE_LIMIT_PATTERN = /429|RESOURCE_EXHAUSTED|exceeded your current quota|rate.?limit|too many requests/i;
 
 const INVALID_API_KEY_PATTERN =
   /api.?key|invalid.*key|API_KEY_INVALID|permission denied|UNAUTHENTICATED|ACCESS_TOKEN_TYPE_UNSUPPORTED|invalid authentication credentials|OAuth 2/i;
@@ -180,30 +180,32 @@ export class AIService {
             );
           }
 
+          if (isRateLimitError(error)) {
+            console.warn(
+              `[Gemini] ⚠️ Rate/quota limit hit on model "${model}" — moving to next fallback model.\n` +
+              `  Raw error: ${errorMessage(error).replace(/AIza[0-9A-Za-z\-_]{10,}|AQ\.[0-9A-Za-z\-_]{10,}/g, '[key]')}`
+            );
+            if (model !== fallbackModels[fallbackModels.length - 1]) {
+              break;
+            }
+            throw new AppError(
+              429,
+              "Gemini API quota or rate limit exceeded across configured models. Please try again later."
+            );
+          }
+
           if (isBillingQuotaError(error)) {
             console.error(
               `[Gemini] ❌ Billing quota exceeded or credits depleted.\n` +
               `  HOW TO FIX:\n` +
-              `  1. Go to Google AI Studio: https://aistudio.google.com/app/apikey\n` +
+              `  1. Go to Google AI Studio: https://ai.studio/projects\n` +
               `  2. Check your billing/credits under your project.\n` +
               `  3. Enable billing or top up prepaid credits.\n` +
-              `  4. If on free tier, you may need to upgrade your plan.\n` +
-              `  Raw error: ${errorMessage(error)}`
+              `  Raw error: ${errorMessage(error).replace(/AIza[0-9A-Za-z\-_]{10,}|AQ\.[0-9A-Za-z\-_]{10,}/g, '[key]')}`
             );
             throw new AppError(
               402,
               "AI service quota has been reached. Please try again later or contact support."
-            );
-          }
-
-          if (isRateLimitError(error)) {
-            console.warn(
-              `[Gemini] ⚠️ Rate limit hit on model "${model}" (attempt ${attempt}/${MAX_ATTEMPTS_PER_MODEL}).\n` +
-              `  HOW TO FIX:\n` +
-              `  1. You are sending too many requests per minute — slow down request frequency.\n` +
-              `  2. Upgrade your Google AI Studio plan for higher rate limits.\n` +
-              `  3. The server will automatically retry after a short wait.\n` +
-              `  Raw error: ${errorMessage(error)}`
             );
           }
 

@@ -77,9 +77,19 @@ export const parseAiError = (error: unknown): { statusCode: number; cleanMessage
           const code = Number(parsed.error.code) || Number((error as any)?.status) || 500;
           const msg = parsed.error.message || rawMessage;
           const lowerMsg = msg.toLowerCase();
-          const isCreditsDepleted = code === 402 || lowerMsg.includes("credit") || lowerMsg.includes("prepayment");
           const isQuota = code === 429 || msg.includes("RESOURCE_EXHAUSTED") || lowerMsg.includes("quota");
+          const isCreditsDepleted =
+            code === 402 ||
+            (!isQuota && (lowerMsg.includes("prepayment credits") || lowerMsg.includes("credits are depleted")));
           const isNotFound = code === 404 || msg.includes("NOT_FOUND") || lowerMsg.includes("no longer available") || lowerMsg.includes("is not found");
+
+          if (isQuota) {
+            return {
+              statusCode: 429,
+              cleanMessage: `Gemini AI Error (429): Rate limit or quota exceeded (${msg})`,
+              howToFix: "Check quota/rate limits in Google AI Studio or move to a Flash-Lite model in Firestore config/genai.",
+            };
+          }
 
           if (isCreditsDepleted) {
             return {
@@ -89,19 +99,11 @@ export const parseAiError = (error: unknown): { statusCode: number; cleanMessage
             };
           }
 
-          if (isQuota) {
-            return {
-              statusCode: 429,
-              cleanMessage: `Gemini AI Error (429): Rate limit or quota exceeded (${msg})`,
-              howToFix: "Slow down request frequency or check quota limits in Google AI Studio.",
-            };
-          }
-
           if (isNotFound) {
             return {
               statusCode: 404,
               cleanMessage: `Gemini AI Error (404): ${msg}`,
-              howToFix: "The AI model is retired or not found. Update to an active model in Firestore config/genai (e.g. gemini-3.6-flash, gemini-3.8-flash, or gemini-3.5-flash-lite).",
+              howToFix: "The AI model is retired or not found. Update to an active model in Firestore config/genai (e.g. gemini-3.5-flash-lite or gemini-3.1-flash-lite).",
             };
           }
 
@@ -121,11 +123,11 @@ export const parseAiError = (error: unknown): { statusCode: number; cleanMessage
   const directStatus = Number((error as any)?.status || (error as any)?.statusCode);
   if (directStatus && directStatus >= 400 && directStatus < 600) {
     const lower = rawMessage.toLowerCase();
-    if (directStatus === 402 || lower.includes("credit") || lower.includes("prepayment")) {
+    if (directStatus === 429 || lower.includes("quota") || lower.includes("resource_exhausted")) {
       return {
-        statusCode: 402,
-        cleanMessage: `Gemini AI Error (402): Prepayment credits are depleted (${rawMessage})`,
-        howToFix: "Top up prepayment credits or manage project billing in Google AI Studio at https://ai.studio/projects.",
+        statusCode: 429,
+        cleanMessage: `Gemini AI Error (429): ${rawMessage}`,
+        howToFix: "Rate limit or quota exceeded in Google AI Studio.",
       };
     }
     if (directStatus === 404 || lower.includes("not found") || lower.includes("no longer available")) {
@@ -135,11 +137,11 @@ export const parseAiError = (error: unknown): { statusCode: number; cleanMessage
         howToFix: "The AI model is retired or not found. Update to an active model in Firestore config/genai.",
       };
     }
-    if (directStatus === 429 || lower.includes("quota") || lower.includes("resource_exhausted")) {
+    if (directStatus === 402 || lower.includes("prepayment credits") || lower.includes("credits are depleted")) {
       return {
-        statusCode: 429,
-        cleanMessage: `Gemini AI Error (429): ${rawMessage}`,
-        howToFix: "Rate limit or quota exceeded in Google AI Studio.",
+        statusCode: 402,
+        cleanMessage: `Gemini AI Error (402): Prepayment credits are depleted (${rawMessage})`,
+        howToFix: "Top up prepayment credits or manage project billing in Google AI Studio at https://ai.studio/projects.",
       };
     }
   }
@@ -178,7 +180,7 @@ export const parseAiError = (error: unknown): { statusCode: number; cleanMessage
     return {
       statusCode: 401,
       cleanMessage: "Gemini API authentication failed: The API key in Firestore (config/genai) or environment variables is invalid, unauthorized, or expired.",
-      howToFix: "Set a valid Google AI Studio Key (starting with AIzaSy...) at https://aistudio.google.com/app/apikey and update Firestore config/genai.",
+      howToFix: "Set a valid Google AI Studio key at https://aistudio.google.com/app/apikey and update Firestore config/genai.",
     };
   }
 

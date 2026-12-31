@@ -60,9 +60,16 @@ const MAX_STACK_LENGTH = 1000;
 /** Discord embed color: red for errors */
 const COLOR_ERROR = 0xe74c3c;
 
+function redact(text: string): string {
+  return text
+    .replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[key]')
+    .replace(/AQ\.[0-9A-Za-z\-_]{10,}/g, '[key]');
+}
+
 function truncate(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  return text.slice(0, maxLen) + '\n… (truncated)';
+  const safe = redact(text);
+  if (safe.length <= maxLen) return safe;
+  return safe.slice(0, maxLen) + '\n… (truncated)';
 }
 
 interface AlertOptions {
@@ -93,11 +100,14 @@ function buildPayload(
   const timestamp = new Date().toISOString();
 
   const extraFields = opts.extras
-      ? Object.entries(opts.extras).map(([name, value]) => ({
-        name,
-        value: value.includes('\n') ? value : `\`${value}\``,
-        inline: !value.includes('\n') && value.length < 80,
-      }))
+    ? Object.entries(opts.extras).map(([name, value]) => {
+        const cleanVal = truncate(String(value ?? ''), 980);
+        return {
+          name: name.slice(0, 250),
+          value: cleanVal.includes('\n') ? cleanVal : `\`${cleanVal}\``,
+          inline: !cleanVal.includes('\n') && cleanVal.length < 80,
+        };
+      })
     : [];
 
   const statusCode = opts.extras?.['Status Code'];

@@ -75,19 +75,27 @@ function geminiErrorText(err: unknown): string {
 }
 
 function shortGeminiReason(status: number, message: string): string {
-  const clean = message.replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[key]').replace(/\s+/g, ' ').trim();
+  const clean = message
+    .replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[key]')
+    .replace(/AQ\.[0-9A-Za-z\-_]{10,}/g, '[key]')
+    .replace(/\s+/g, ' ')
+    .trim();
   const embedded = clean.match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/);
   const text = (embedded?.[1] || clean).replace(/\\n/g, ' ').slice(0, 180);
   const codeFromBody = Number(clean.match(/"code"\s*:\s*(\d+)/)?.[1] || 0);
   const code = status || codeFromBody;
   const lower = `${clean} ${text}`.toLowerCase();
-  if (code === 402 || /prepayment|credits are depleted|credit balance|insufficient credit|billing/.test(lower)) {
+  const isQuotaError = code === 429 || /resource_exhausted|exceeded your current quota|quota/i.test(lower);
+  const isTrueCreditsDepleted =
+    code === 402 ||
+    (!isQuotaError && /prepayment credits|credits are depleted|credit balance|insufficient credit|payment required/.test(lower));
+  if (isTrueCreditsDepleted) {
     return `402 credits depleted — ${text}`;
   }
   if (code === 404 || /not_found|no longer available|is not found/.test(lower)) {
     return `404 model not found — ${text}`;
   }
-  if (code === 429 || /resource_exhausted|quota/.test(lower)) {
+  if (isQuotaError) {
     return `429 quota — ${text}`;
   }
   if (code === 401 || /unauthenticated|api_key_invalid|invalid authentication credentials/.test(lower)) {
@@ -333,15 +341,33 @@ export async function generateJson<T>(params: {
         break;
       }
 
+      const isRateOrQuota = status === 429 || isQuotaLimited(msg);
       const isCreditsDepleted =
         status === 402 ||
-        msg.includes('402') ||
-        /prepayment credits|credits are depleted|credit balance|insufficient credit|billing/i.test(msg);
+        (!isRateOrQuota &&
+          (msg.includes('"code":402') ||
+            msg.includes('"code": 402') ||
+            /prepayment credits|credits are depleted|credit balance|insufficient credit|payment required/i.test(msg)));
 
       if (isCreditsDepleted) {
         throw geminiAppError(
           402,
           'Gemini API prepayment credits are depleted. Please manage your project and billing in Google AI Studio at https://ai.studio/projects.',
+          attempts,
+        );
+      }
+
+      if (isRateOrQuota) {
+        rememberQuotaLimit(model);
+        if (model !== models[models.length - 1]) {
+          console.warn(
+            `[gemini-client] Model "${model}" hit quota/rate limit (429), moving to fallback model...`,
+          );
+          break;
+        }
+        throw geminiAppError(
+          429,
+          'Gemini API quota or rate limit exceeded across configured models. Please wait a moment or check your plan/quota in Google AI Studio at https://ai.studio/projects.',
           attempts,
         );
       }
